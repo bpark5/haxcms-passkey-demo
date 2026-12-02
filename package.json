@@ -1,0 +1,61 @@
+{
+    "name": "@yourOrganization/haxcms-passkey-demo",
+    "version": "0.0.0",
+    "description": "Webcomponent haxcms-passkey-demo following hax / open-wc recommendations",
+    "license": "Apache-2.0",
+    "author": {
+      "name": "Brandon Park"
+    },
+    "keywords": [
+      "webcomponents",
+      "lit",
+      "haxtheweb"
+    ],
+    "repository": {
+      "type": "git",
+      "url": "https://github.com/Brandon Park/haxcms-passkey-demo"
+    },
+    "type": "module",
+    "main": "haxcms-passkey-demo.js",
+    "module": "haxcms-passkey-demo.js",
+    "scripts": {
+      "start": "web-dev-server",
+      "build": "rimraf public && rollup -c rollup.config.js && npm run analyze",
+      "analyze": "cem analyze --litelement --exclude public",
+      "dddaudit": "hax audit",
+      "release": "npm run build && commit-and-tag-version && git push --follow-tags origin main && npm publish",
+      "test": "web-test-runner test/**/*.test.js --coverage --node-resolve",
+      "test:watch": "web-test-runner test/**/*.test.js --node-resolve --watch"
+    },
+    "dependencies": {
+      "lit": "3.3.3",
+      "@haxtheweb/d-d-d": "^26.11.0",
+      "@haxtheweb/i18n-manager": "^26.11.0"
+    },
+    "devDependencies": {
+      "@babel/preset-env": "7.29.14",
+      "@custom-elements-manifest/analyzer": "0.11.0",
+      "@open-wc/building-rollup": "3.0.2",
+      "@open-wc/testing": "4.0.0",
+      "@rollup/plugin-babel": "6.1.0",
+      "@rollup/plugin-node-resolve": "16.0.3",
+      "@rollup/plugin-terser": "1.0.2",
+      "@web/dev-server": "0.4.6",
+      "@web/rollup-plugin-html": "3.1.0",
+      "@web/rollup-plugin-import-meta-assets": "2.3.3",
+      "@web/test-runner": "1.0.1",
+      "babel-plugin-template-html-minifier": "4.1.0",
+      "babel-plugin-transform-dynamic-import": "2.1.0",
+      "commit-and-tag-version": "12.7.3",
+      "rimraf": "5.0.10",
+      "rollup-plugin-esbuild": "6.2.1"
+    },
+    "private": false,
+    "publishConfig": {
+      "access": "public"
+    },
+    "hax": {
+      "cli": true
+    },
+    "customElements": "custom-elements.json"
+  }

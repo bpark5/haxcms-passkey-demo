@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <base href="/">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="Description" content="Demonstration for haxcms-passkey-demo">
+
+  <style>
+    :root, html, body {
+      margin: var(--ddd-spacing-0);
+      padding: var(--ddd-spacing-0);
+    }
+    #demo {
+      margin: var(--ddd-spacing-2);
+    }
+    haxcms-passkey-demo {
+      margin: var(--ddd-spacing-2);
+      border: var(--ddd-border-md);
+      border-radius: var(--ddd-radius-lg);
+    }
+    haxcms-passkey-demo:hover {
+      box-shadow: var(--ddd-boxShadow-sm);
+    }
+    #example {
+      --haxcms-passkey-demo-font-size: var(--ddd-font-size-l);
+      background-color: var(--ddd-accent-2);
+      color: var(--ddd-primary-17);
+    }
+  </style>
+  <title>haxcms-passkey-demo</title>
+</head>
+
+<body>
+  <div id="demo">
+    <h1>haxcms-passkey-demo</h1>
+    <!-- this is going to do whatever the tag's defaults are -->
+    <h2>Default</h2>
+    <haxcms-passkey-demo></haxcms-passkey-demo>
+    <h2>Slot usage</h2>
+    <haxcms-passkey-demo data-accent="2" data-primary="17"><div>Sample slot content</div></haxcms-passkey-demo>
+    <h2>Property usage</h2>
+    <haxcms-passkey-demo id="example" title="Sample property title"></haxcms-passkey-demo>
+  </div>
+  <script type="module" src="./haxcms-passkey-demo.js"></script>
+</body>
+</html>
