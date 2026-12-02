@@ -1,3 +1,27 @@
 {
-  "title": "Title"
+  "loginTitle": "Login to HAX",
+  "loginDescription": "Enter your demo account username and password.",
+  "username": "Username",
+  "password": "Password",
+  "usernamePlaceholder": "Enter your username",
+  "passwordPlaceholder": "Enter your password",
+  "showPassword": "Show password",
+  "hidePassword": "Hide password",
+  "login": "Login",
+  "signingIn": "Signing in…",
+  "demoCredentials": "Demo credentials",
+  "accountTitle": "Account security",
+  "signedIn": "Signed in as",
+  "addPasskey": "Add a passkey",
+  "empty": "No passkeys enrolled.",
+  "passkey": "Passkey",
+  "credentialId": "Credential ID",
+  "signOut": "Sign out",
+  "passkeyPrompt": "Follow the prompt from your browser or device.",
+  "passkeyAdded": "Passkey added to this account.",
+  "passkeyCancelled": "The passkey prompt was canceled or timed out. You can try again.",
+  "passkeysUnsupported": "Passkeys are unavailable in this browser.",
+  "sessionExpired": "Your session ended. Sign in again.",
+  "serverUnavailable": "Start the local demo with npm start to sign in and enroll a passkey.",
+  "requestFailed": "Unable to complete the request. Try again."
 }

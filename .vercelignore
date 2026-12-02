@@ -1,0 +1,5 @@
+.passkey-data/
+.env*
+coverage/
+node_modules/
+public/

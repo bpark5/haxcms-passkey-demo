@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "outputDirectory": "public",
+  "rewrites": [
+    { "source": "/demo-api/session", "destination": "/api/passkeys?route=session" },
+    { "source": "/demo-api/passkeys/options", "destination": "/api/passkeys?route=options" },
+    { "source": "/demo-api/passkeys", "destination": "/api/passkeys?route=register" }
+  ]
+}

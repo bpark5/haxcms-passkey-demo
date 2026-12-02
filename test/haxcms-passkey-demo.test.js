@@ -1,18 +1,40 @@
-import { html, fixture, expect } from '@open-wc/testing';
+import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import "../haxcms-passkey-demo.js";
 
 describe("HaxcmsPasskeyDemo test", () => {
   let element;
+  let fetch;
   beforeEach(async () => {
-    element = await fixture(html`
-      <haxcms-passkey-demo
-        title="title"
-      ></haxcms-passkey-demo>
-    `);
+    fetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+      if (url !== "/demo-api/session") return fetch(url, options);
+      const account = options.method === "POST" ? { username: "admin", passkeys: [] } : null;
+      return Promise.resolve(Response.json({ account }));
+    };
+    element = await fixture(html`<haxcms-passkey-demo></haxcms-passkey-demo>`);
+    await waitUntil(() => element._ready);
   });
 
-  it("basic will it blend", async () => {
-    expect(element).to.exist;
+  afterEach(() => {
+    globalThis.fetch = fetch;
+  });
+
+  it("shows the account view after password sign-in and returns to login on sign-out", async () => {
+    const root = element.shadowRoot;
+    expect(root.querySelector("h1").textContent.trim()).to.equal("Login to HAX");
+    for (const [name, value] of [["username", "admin"], ["password", "demo123"]]) {
+      const input = root.querySelector(`#${name}`).shadowRoot.querySelector("input");
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    }
+    await waitUntil(() => !root.querySelector('button[type="submit"]').disabled);
+    root.querySelector('button[type="submit"]').click();
+    await waitUntil(() => root.querySelector(".account-actions"));
+    expect(root.querySelector(".welcome strong").textContent).to.equal("admin");
+    expect(root.querySelector(".account-actions .continue-button").textContent.trim()).to.equal("Add a passkey");
+    root.querySelector(".text-button").click();
+    await waitUntil(() => root.querySelector("#password"));
+    expect(root.querySelector("#password").value).to.equal("");
   });
 
   it("passes the a11y audit", async () => {

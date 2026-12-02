@@ -11,12 +11,13 @@
         "designTreatment": false
     },
     "gizmo": {
-        "title": "haxcms-passkey-demo",
-        "description": "",
-        "icon": "icons:android",
+        "title": "HAXCMS Passkey Demo",
+        "description": "Sign in and enroll a passkey with the local HAXCMS demo server.",
+        "icon": "icons:vpn-key",
         "color": "purple",
         "tags": [
-            "Other"
+            "HAXCMS",
+            "Authentication"
         ],
         "handles": [],
         "meta": {
@@ -28,10 +29,10 @@
             {
                 "property": "title",
                 "title": "Title",
-                "description": "",
+                "description": "Optional heading for the demo login screen.",
                 "inputMethod": "textfield",
                 "icon": "editor:title",
-                "required": true
+                "required": false
             }
         ]
     },
@@ -43,7 +44,7 @@
         {
             "tag": "haxcms-passkey-demo",
             "properties": {
-              "title": "Sample property title"
+                "title": "Login to HAX"
             },
             "content": ""
         }

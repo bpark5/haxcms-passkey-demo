@@ -24,3 +24,8 @@
 storybook-static
 custom-elements.json
 .vercel
+
+# local passkey credential store
+/.passkey-data/
+.env
+.env.*

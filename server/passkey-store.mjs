@@ -1,0 +1,64 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const privateDirectory = ".passkey-data";
+
+export function openPasskeyStore(directory, accountId) {
+  const filename = join(directory, "accounts.json");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+
+  function write(accounts) {
+    const temporary = join(directory, `accounts-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temporary, JSON.stringify({ version: 1, accounts }, null, 2) + "\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+      renameSync(temporary, filename);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+
+  let accounts;
+  try {
+    const data = JSON.parse(readFileSync(filename, "utf8"));
+    if (data.version !== 1 || !data.accounts || typeof data.accounts !== "object" ||
+      Array.isArray(data.accounts) || Object.values(data.accounts).some(account => !account ||
+        typeof account.userHandle !== "string" || !Array.isArray(account.passkeys))) {
+      throw new Error("Unsupported passkey store format.");
+    }
+    accounts = data.accounts;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    accounts = {};
+  }
+
+  // Keep credentials from earlier demos under their original account IDs.
+  if (!Object.hasOwn(accounts, accountId)) {
+    accounts[accountId] = { userHandle: randomBytes(32).toString("base64url"), passkeys: [] };
+    write(accounts);
+  }
+
+  return {
+    account(id) {
+      return accounts[id];
+    },
+    add(id, passkey) {
+      if (Object.values(accounts).some(account =>
+        account.passkeys.some(existing => existing.credentialId === passkey.credentialId))) {
+        return false;
+      }
+      const account = accounts[id];
+      const updated = {
+        ...accounts,
+        [id]: { ...account, passkeys: [...account.passkeys, passkey] },
+      };
+      // Persist before updating memory. The uniqueness check and write run in the same turn.
+      write(updated);
+      accounts = updated;
+      return true;
+    },
+  };
+}

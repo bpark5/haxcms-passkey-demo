@@ -1,51 +1,47 @@
-# haxcms-passkey-demo
+# HAXCMS Passkey Demo
 
-Web component built with Lit and the DDD design system.
+A Lit web component for password sign-in and passkey enrollment. The login card uses the HAXCMS settings panel's design tokens, icons, and avatar.
 
-## Commands
+## Run locally
 
-- `npm start` - development server
-- `npm run build` - build and analyze
-- `npm run test` - run tests
-- `npm run release` - build, version bump, and publish
+Use Node.js 22 or later and a browser with WebAuthn support.
 
-## Running tests
-
-Tests run in headless Chrome through web-test-runner. If `npm test` stops with "The CHROME_PATH environment variable must be set", either install Google Chrome or point `CHROME_PATH` at a Chromium binary, for example one installed with `npx playwright install chromium`.
-
-The a11y test runs twice: once as-is and once with `color-scheme: dark` on the document, so a contrast failure that only shows up in dark mode fails the test.
-
-### Running tests as root (containers, CI)
-
-Chrome refuses to start as root unless it runs with `--no-sandbox`, which is the default user in most containers. Add a `web-test-runner.config.mjs` next to `package.json` (web-test-runner picks it up automatically, so `npm test` keeps working) and set `CHROME_PATH` to a Chrome or Chromium binary:
-
-```js
-import { chromeLauncher } from '@web/test-runner-chrome';
-
-export default {
-  nodeResolve: true,
-  browsers: [
-    chromeLauncher({
-      launchOptions: {
-        executablePath: process.env.CHROME_PATH,
-        args: ['--no-sandbox'],
-      },
-    }),
-  ],
-};
+```sh
+npm ci
+npm start
 ```
 
-Only use `--no-sandbox` in disposable environments; keep the sandbox on for everyday development.
+Open [http://localhost:8000](http://localhost:8000). Use the `localhost` hostname because the server uses it as the WebAuthn relying party ID. `npm start -- --port 8001` runs the same demo on a different port. The GitHub Pages build shows the interface. The local development server provides the sign-in and enrollment API.
 
-## Working with the component
+| Username | Password |
+| --- | --- |
+| `admin` | `demo123` |
 
-- Edit `./haxcms-passkey-demo.js` for the component source
-- Edit `./index.html` for the demo page
-- Add dependencies via `npm install --save @whatever/repo`
-- Place additional `.js` files under `/lib/`
-- Update `/lib/haxcms-passkey-demo.haxProperties.json` for HAX wiring
-- See `/locales/` for i18n translation files
+## Demo passkey enrollment
 
-# Credits
+1. Sign in as `admin`. Select **Add a passkey** and complete the browser prompt. Expand **Credential ID** to see the saved enrollment.
+2. Stop the dev server with Ctrl+C and run `npm start` again. Sign in as `admin` to confirm the same passkey is still listed.
+
+If you need a software authenticator, open Chrome DevTools' **WebAuthn** panel and add a CTAP2 virtual authenticator. Enable resident keys, user verification, and automatic user presence. Leave the virtual authenticator disabled to demo your device's passkey prompt.
+
+## What the backend stores
+
+The password check creates a server-side session with an HTTP-only cookie. Sessions and pending registration challenges are held in memory. The server issues a new challenge for the signed-in session, expires it after two minutes, and consumes it on the first verification attempt. SimpleWebAuthn checks the challenge, origin, relying party ID, and user verification.
+
+The store at `.passkey-data/accounts.json` persists a random WebAuthn user handle under the `demo-admin` account ID. Each enrollment stores the credential ID, base64url-encoded COSE public key, signature counter, transports, and enrollment timestamp. The development server blocks requests for the data directory. The private key stays with the passkey provider. Run one demo server per store.
+
+## Future HAXCMS integration
+
+For step-up verification, HAXCMS could issue a fresh, single-use assertion challenge for the signed-in account and requested save scope. After looking up the credential under that account, HAXCMS would verify the assertion with the stored public key and counter, save the updated counter, and call the existing custom-code nonce issuer. The save request would continue to use the `X-HAXCMS-Reauthentication` header. This demo ends at enrollment.
+
+## Checks
+
+- `npm test` runs the backend enrollment checks and the Chrome component tests.
+- `npm run build` builds the static demo and generates its component manifest.
+- `hax audit` checks DDD and HAX conventions.
+
+If the browser tests cannot find Chrome, set `CHROME_PATH` to the Chrome or Chromium executable.
+
+## Credits
 
 A brighter future dreamed and developed by the Penn State [HAXTheWeb](https://hax.psu.edu/) initiative.
