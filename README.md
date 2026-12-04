@@ -1,6 +1,6 @@
 # HAXCMS Passkey Demo
 
-A Lit web component for password sign-in and passkey enrollment. The login card uses the HAXCMS settings panel's design tokens, icons, and avatar.
+A Lit web component for password sign-in, passkey enrollment, and passkey sign-in. The login card uses the HAXCMS settings panel's design tokens, icons, and avatar.
 
 ## Run locally
 
@@ -11,28 +11,51 @@ npm ci
 npm start
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Use the `localhost` hostname because the server uses it as the WebAuthn relying party ID. `npm start -- --port 8001` runs the same demo on a different port. The GitHub Pages build shows the interface. The local development server provides the sign-in and enrollment API.
+Open [http://localhost:8000](http://localhost:8000). Use the `localhost` hostname because the server uses it as the WebAuthn relying party ID. `npm start -- --port 8001` runs the same demo on a different port. The GitHub Pages build shows the interface. The local development server and Vercel provide the sign-in and enrollment API.
 
 | Username | Password |
 | --- | --- |
 | `admin` | `demo123` |
 
-## Demo passkey enrollment
+## Run with Vercel Dev
 
-1. Sign in as `admin`. Select **Add a passkey** and complete the browser prompt. Expand **Credential ID** to see the saved enrollment.
-2. Stop the dev server with Ctrl+C and run `npm start` again. Sign in as `admin` to confirm the same passkey is still listed.
+From the repository root, run `vercel dev --local --listen 127.0.0.1:3000` and open [http://localhost:3000](http://localhost:3000). Keep `localhost` in the browser URL for WebAuthn, even if the terminal shows `127.0.0.1`.
+
+Vercel Dev starts the web development server on its assigned port. The browser uses `/local-demo-api` on `localhost`, so sign-in and passkey enrollment use the local store in `.passkey-data` without Redis. Deployed sites use `/demo-api`, which Vercel rewrites to the hosted function. [Vercel Dev documentation](https://vercel.com/docs/cli/dev)
+
+Changes to backend modules restart the local server automatically. Sign in again after a restart because local sessions are held in memory.
+
+## Run on Vercel
+
+1. Use the connected Vercel project for this repository. `vercel.json` runs `npm ci`, builds the frontend into `public`, and rewrites the existing `/demo-api/*` endpoints to the Node.js function in `api/passkeys.js`.
+2. In the Vercel Marketplace, connect an Upstash Redis database to this project for the environment you intend to deploy. The function reads `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. It also supports the `KV_REST_API_URL` and `KV_REST_API_TOKEN` pair used by some Vercel integrations. Keep the token in the project's server environment variables. [Upstash's Vercel setup guide](https://upstash.com/docs/redis/howto/vercelintegration)
+3. Leave Vercel's system environment variables enabled. On production, the function automatically recognizes the domain reported by `VERCEL_PROJECT_PRODUCTION_URL`. If you use another alias or want to lock enrollment to a specific domain, set `PASSKEY_ORIGIN` to its exact HTTPS origin, such as `https://passkeys.example.com`. Apply the setting to the environment serving that domain. [Vercel's system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
+4. Deploy the updated code after connecting Redis or changing environment variables. Open the connected HTTPS domain, sign in as `admin`, and enroll a new passkey. To confirm persistence, sign out, redeploy, and sign in again on the same domain. [Vercel's environment variables](https://vercel.com/docs/environment-variables)
+
+WebAuthn binds a passkey to its relying party hostname. Use the same hostname across deployments to keep access to its enrollments. Passkeys created on `localhost` or on a different Vercel hostname belong to separate accounts in the store. The shared password is for demonstrations. Use Vercel Deployment Protection if access should be limited to your team. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection)
+
+## Demo passkey enrollment and sign-in
+
+1. Enter `admin`, choose **Next**, and submit your password. After sign-in, the demo offers to add a passkey if the account has none. Select **Add a passkey** and complete the browser prompt, or select **Not now** to continue to **Account security** and enroll later. Expand **Credential ID** to see a saved enrollment.
+2. Sign out, enter `admin`, and choose **Next**. Select **Sign in with a passkey** on the password screen and complete the browser prompt. The account page confirms the successful sign-in.
+3. To see the failure state, cancel the browser prompt or attempt passkey sign-in before any passkey has been enrolled. The login screen displays the error and lets you try again or use your password.
+4. Restart the dev server and sign in with the same passkey to confirm it is still enrolled.
+
+To remove an enrollment, open **Account security**, select the trash icon next to the passkey, and confirm **Delete passkey**. The server removes that credential from the account. You can still sign in with your password. If you delete the last passkey, the enrollment offer returns the next time you sign in with your password. The passkey provider may still display its copy until you remove it there.
 
 If you need a software authenticator, open Chrome DevTools' **WebAuthn** panel and add a CTAP2 virtual authenticator. Enable resident keys, user verification, and automatic user presence. Leave the virtual authenticator disabled to demo your device's passkey prompt.
 
 ## What the backend stores
 
-The password check creates a server-side session with an HTTP-only cookie. Sessions and pending registration challenges are held in memory. The server issues a new challenge for the signed-in session, expires it after two minutes, and consumes it on the first verification attempt. SimpleWebAuthn checks the challenge, origin, relying party ID, and user verification.
+Password and successful passkey sign-ins create the same server-side session with an HTTP-only cookie. On Vercel, the cookie also requires HTTPS. The server binds enrollment challenges to the signed-in session. For passkey sign-in, it resolves the entered username, offers only that account's credentials, and binds the challenge to the account's user handle and a temporary browser cookie. Both challenges expire after two minutes and are consumed on the first verification attempt. SimpleWebAuthn checks the challenge, origin, relying party ID, and user verification. During passkey sign-in it also verifies the assertion against the stored public key and counter before the server updates that counter and starts the session.
 
-The store at `.passkey-data/accounts.json` persists a random WebAuthn user handle under the `demo-admin` account ID. Each enrollment stores the credential ID, base64url-encoded COSE public key, signature counter, transports, and enrollment timestamp. The development server blocks requests for the data directory. The private key stays with the passkey provider. Run one demo server per store.
+Locally, the server keeps sessions and pending challenges in memory and persists the `demo-admin` credential record in `.passkey-data/accounts.json`. The development server blocks requests for that directory. On Vercel, Redis keeps sessions and challenges with expiration times and persists credentials across function instances and redeploys. Redis consumes each challenge atomically so simultaneous verification requests cannot reuse it.
+
+Both stores persist a random WebAuthn user handle, the credential ID, base64url-encoded COSE public key, signature counter, transports, and enrollment timestamp. The private key stays with the passkey provider.
 
 ## Future HAXCMS integration
 
-For step-up verification, HAXCMS could issue a fresh, single-use assertion challenge for the signed-in account and requested save scope. After looking up the credential under that account, HAXCMS would verify the assertion with the stored public key and counter, save the updated counter, and call the existing custom-code nonce issuer. The save request would continue to use the `X-HAXCMS-Reauthentication` header. This demo ends at enrollment.
+For step-up verification, HAXCMS could issue a fresh, single-use assertion challenge for the signed-in account and requested save scope. After looking up the credential under that account, HAXCMS would verify the assertion with the stored public key and counter, save the updated counter, and call the existing custom-code nonce issuer. The save request would continue to use the `X-HAXCMS-Reauthentication` header.
 
 ## Checks
 

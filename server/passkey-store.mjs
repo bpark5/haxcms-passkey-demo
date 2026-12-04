@@ -41,23 +41,39 @@ export function openPasskeyStore(directory, accountId) {
     write(accounts);
   }
 
+  function writePasskeys(id, passkeys) {
+    const updated = { ...accounts, [id]: { ...accounts[id], passkeys } };
+    write(updated);
+    accounts = updated;
+  }
+
   return {
     account(id) {
       return accounts[id];
+    },
+    updateCounter(id, credential, counter) {
+      const account = accounts[id];
+      const index = account.passkeys.findIndex(item => item.credentialId === credential.credentialId);
+      const current = account.passkeys[index];
+      if (!current || current.counter !== credential.counter) return false;
+      if (current.counter === counter) return true;
+
+      writePasskeys(id, account.passkeys.with(index, { ...current, counter }));
+      return true;
     },
     add(id, passkey) {
       if (Object.values(accounts).some(account =>
         account.passkeys.some(existing => existing.credentialId === passkey.credentialId))) {
         return false;
       }
-      const account = accounts[id];
-      const updated = {
-        ...accounts,
-        [id]: { ...account, passkeys: [...account.passkeys, passkey] },
-      };
-      // Persist before updating memory. The uniqueness check and write run in the same turn.
-      write(updated);
-      accounts = updated;
+      writePasskeys(id, [...accounts[id].passkeys, passkey]);
+      return true;
+    },
+    remove(id, credentialId) {
+      const { passkeys } = accounts[id];
+      const remaining = passkeys.filter(item => item.credentialId !== credentialId);
+      if (remaining.length === passkeys.length) return false;
+      writePasskeys(id, remaining);
       return true;
     },
   };

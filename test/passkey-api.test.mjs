@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +11,9 @@ import { createVercelPasskeyHandler } from "../server/vercel-passkey-handler.mjs
 
 const origin = "http://localhost:8000";
 
-async function call(api, path, { method = "GET", cookie, body, requestOrigin = origin } = {}) {
+async function call(api, path, { method = "GET", cookie, attempt, body, requestOrigin = origin } = {}) {
   let issuedCookie;
+  let issuedAttempt;
   const context = {
     path,
     query: {},
@@ -21,8 +22,11 @@ async function call(api, path, { method = "GET", cookie, body, requestOrigin = o
     host: "localhost:8000",
     req: Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []),
     cookies: {
-      get: () => cookie,
-      set: (_name, value) => { issuedCookie = value; },
+      get: name => name === "haxcms_passkey_sign_in" ? attempt : cookie,
+      set(name, value) {
+        if (name === "haxcms_passkey_sign_in") issuedAttempt = value;
+        else issuedCookie = value;
+      },
     },
     is: () => !!body,
     get: name => name === "origin" ? requestOrigin : undefined,
@@ -30,15 +34,15 @@ async function call(api, path, { method = "GET", cookie, body, requestOrigin = o
     app: { emit: (_event, error) => { throw error; } },
   };
   await api(context, () => assert.fail(`Unexpected fall-through for ${context.path}`));
-  return { status: context.status || 200, body: context.body, cookie: issuedCookie };
+  return { status: context.status || 200, body: context.body, cookie: issuedCookie, attempt: issuedAttempt };
 }
 
 async function signIn(api, username = "admin", password = "demo123") {
-  return call(api, "/demo-api/session", { method: "POST", body: { username, password } });
+  return call(api, "/local-demo-api/session", { method: "POST", body: { username, password } });
 }
 
-function registrationResponse(options, expectedOrigin = origin) {
-  const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+function registrationResponse(options, expectedOrigin = origin,
+  { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })) {
   const { x, y } = publicKey.export({ format: "jwk" });
   const cose = isoCBOR.encode(new Map([
     [1, 2], [3, -7], [-1, 1], [-2, Buffer.from(x, "base64url")], [-3, Buffer.from(y, "base64url")],
@@ -70,6 +74,28 @@ function registrationResponse(options, expectedOrigin = origin) {
   };
 }
 
+function assertion(options, credentialId, userHandle, privateKey, originUrl = origin, counter = 1) {
+  const authenticatorData = Buffer.concat([
+    createHash("sha256").update(options.rpId).digest(), Buffer.from([0x05]), Buffer.alloc(4),
+  ]);
+  authenticatorData.writeUInt32BE(counter, 33);
+  const clientDataJSON = Buffer.from(JSON.stringify({
+    type: "webauthn.get", origin: originUrl, challenge: options.challenge,
+  }));
+  const signature = sign("sha256", Buffer.concat([
+    authenticatorData, createHash("sha256").update(clientDataJSON).digest(),
+  ]), privateKey);
+  return {
+    id: credentialId, rawId: credentialId, type: "public-key", clientExtensionResults: {},
+    response: {
+      userHandle,
+      authenticatorData: authenticatorData.toString("base64url"),
+      clientDataJSON: clientDataJSON.toString("base64url"),
+      signature: signature.toString("base64url"),
+    },
+  };
+}
+
 test("only admin can sign in and enroll a durable passkey with a single-use session challenge", async () => {
   const directory = await mkdtemp(join(tmpdir(), "haxcms-passkeys-"));
   const filename = join(directory, "accounts.json");
@@ -78,25 +104,32 @@ test("only admin can sign in and enroll a durable passkey with a single-use sess
     passkeys: [{ credentialId: "previous-account-credential" }],
   };
   let time = Date.now();
-  const restart = () => createPasskeyApi({ directory, now: () => time });
+  const restart = () => createPasskeyApi({ directory, now: () => time, pathPrefix: "/local-demo-api" });
 
   try {
     await writeFile(filename, JSON.stringify({ version: 1, accounts: { "demo-001": previousAccount } }));
     let api = restart();
-    const options = cookie => call(api, "/demo-api/passkeys/options", { method: "POST", cookie });
-    const verify = (cookie, body) => call(api, "/demo-api/passkeys", { method: "POST", cookie, body });
-    const view = async cookie => (await call(api, "/demo-api/session", { cookie })).body.account;
+    const options = cookie => call(api, "/local-demo-api/passkeys/options", { method: "POST", cookie });
+    const verify = (cookie, body) => call(api, "/local-demo-api/passkeys", { method: "POST", cookie, body });
+    const view = async cookie => (await call(api, "/local-demo-api/session", { cookie })).body.account;
+    const loginOptions = (username = "admin") => call(api, "/local-demo-api/passkey-sign-in/options", {
+      method: "POST", body: { username },
+    });
+    const passkeyLogin = (attempt, body) => call(api, "/local-demo-api/passkey-sign-in", { method: "POST", attempt, body });
 
     assert.equal((await options()).status, 401);
+    assert.equal((await loginOptions()).status, 404);
     assert.equal((await signIn(api, "admin", "wrong-password")).status, 401);
     assert.equal((await signIn(api, "alice", "alice-passkey-demo")).status, 401);
     assert.equal((await signIn(api, "bob", "bob-passkey-demo")).status, 401);
     assert.equal((await signIn(api, "alice", "demo123")).status, 401);
-    assert.equal((await call(api, "/demo-api/session", {
+    assert.equal((await call(api, "/local-demo-api/session", {
       method: "POST", requestOrigin: "https://example.com",
       body: { username: "admin", password: "demo123" },
     })).status, 403);
     assert.equal((await call(api, "/%2epasskey-data/accounts.json")).status, 404);
+    assert.equal((await call(api, "/%2eenv.local")).status, 404);
+    assert.equal((await call(api, "/%2evercel/repo.json")).status, 404);
 
     const admin = (await signIn(api)).cookie;
     const otherSession = (await signIn(api)).cookie;
@@ -111,7 +144,8 @@ test("only admin can sign in and enroll a durable passkey with a single-use sess
     assert.equal(adminOptions.user.name, "admin");
     assert.notEqual(adminOptions.user.id, previousAccount.userHandle);
     assert.deepEqual(adminOptions.excludeCredentials, []);
-    const credential = registrationResponse(adminOptions);
+    const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const credential = registrationResponse(adminOptions, origin, keys);
     await options(otherSession);
     assert.equal((await verify(otherSession, credential)).status, 400);
     assert.match((await verify(otherSession, credential)).body.message, /already used/);
@@ -128,13 +162,228 @@ test("only admin can sign in and enroll a durable passkey with a single-use sess
 
     api = restart();
     assert.equal(await view(admin), null);
-    const newSession = (await signIn(api)).cookie;
+    const unknownAccount = await loginOptions("alice");
+    assert.equal(unknownAccount.status, 401);
+    assert.equal(unknownAccount.attempt, undefined);
+    assert.equal(unknownAccount.body.allowCredentials, undefined);
+    const expiredLogin = await loginOptions();
+    time += 120_001;
+    assert.equal((await passkeyLogin(expiredLogin.attempt, {})).status, 400);
+    const loginAttempt = await loginOptions();
+    assert.deepEqual(loginAttempt.body.allowCredentials.map(item => item.id), [credential.id]);
+    const proof = assertion(loginAttempt.body, credential.id, adminOptions.user.id, keys.privateKey);
+    assert.equal((await passkeyLogin(undefined, proof)).status, 400);
+    const rejected = await passkeyLogin(loginAttempt.attempt, {
+      ...proof, response: { ...proof.response, signature: "AA" },
+    });
+    assert.equal(rejected.status, 401);
+    assert.equal(rejected.cookie, undefined);
+    assert.equal((await passkeyLogin(loginAttempt.attempt, proof)).status, 400);
+
+    const wrongUser = await loginOptions();
+    const wrongUserProof = assertion(wrongUser.body, credential.id, previousAccount.userHandle, keys.privateKey);
+    assert.equal((await passkeyLogin(wrongUser.attempt, wrongUserProof)).status, 401);
+    const nextAttempt = await loginOptions();
+    const nextProof = assertion(nextAttempt.body, credential.id, undefined, keys.privateKey);
+    const accepted = await passkeyLogin(nextAttempt.attempt, nextProof);
+    assert.equal(accepted.status, 200);
+    assert.equal((await passkeyLogin(nextAttempt.attempt, nextProof)).status, 400);
+    assert.equal(JSON.parse(await readFile(filename, "utf8")).accounts["demo-admin"].passkeys[0].counter, 1);
+    const newSession = accepted.cookie;
     const adminView = await view(newSession);
     assert.deepEqual(adminView.passkeys.map(item => item.credentialId), [credential.id]);
     assert.equal(adminView.passkeys[0].publicKeyCose, undefined);
-    assert.equal((await call(api, "/demo-api/session", { method: "DELETE", cookie: newSession })).cookie, null);
+    const second = registrationResponse((await options(newSession)).body);
+    assert.equal((await verify(newSession, second)).status, 201);
+    const remove = (credentialId, cookie, requestOrigin) => call(api, "/local-demo-api/passkeys", {
+      method: "DELETE", body: { credentialId }, cookie, requestOrigin,
+    });
+    assert.equal((await remove(credential.id)).status, 401);
+    assert.equal((await remove(credential.id, newSession, "https://example.com")).status, 403);
+    assert.equal((await remove(previousAccount.passkeys[0].credentialId, newSession)).status, 404);
+    const deleted = await remove(credential.id, newSession);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.body.account.passkeys.map(item => item.credentialId), [second.id]);
+    const afterDelete = await loginOptions();
+    const deletedProof = assertion(afterDelete.body, credential.id, undefined, keys.privateKey, origin, 2);
+    assert.equal((await passkeyLogin(afterDelete.attempt, deletedProof)).status, 401);
+    assert.equal((await call(api, "/local-demo-api/session", { method: "DELETE", cookie: newSession })).cookie, null);
     assert.equal(await view(newSession), null);
+    api = restart();
+    const reloaded = await view((await signIn(api)).cookie);
+    assert.deepEqual(reloaded.passkeys.map(item => item.credentialId), [second.id]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+function redisDouble() {
+  const strings = new Map();
+  const hashes = new Map();
+  return async (url, options) => {
+    assert.equal(url, "https://redis.example.com");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers.Authorization, "Bearer test-token");
+    const [command, key, ...args] = JSON.parse(options.body);
+    let result;
+    switch (command) {
+      case "GET":
+        result = strings.get(key) || null;
+        break;
+      case "SET": {
+        const [value, mode, ttl] = args;
+        if (mode === "PX") assert.equal(ttl, key.includes(":sign-in:") ? 120_000 : 8 * 60 * 60 * 1000);
+        result = mode === "NX" && strings.has(key) ? null : "OK";
+        if (result) strings.set(key, value);
+        break;
+      }
+      case "EXISTS":
+        result = Number(strings.has(key));
+        break;
+      case "DEL":
+        result = [key, ...args].filter(id => strings.delete(id)).length;
+        break;
+      case "GETDEL":
+        result = strings.get(key) || null;
+        strings.delete(key);
+        break;
+      case "HVALS":
+        result = [...(hashes.get(key) || new Map()).values()];
+        break;
+      case "EVAL": {
+        const [keyCount, session, target, field, value] = args;
+        if (keyCount === 1) {
+          assert.match(key, /HGET/);
+          const [hashKey, credentialId, previous, next, updated] = args.slice(1);
+          const hash = hashes.get(hashKey);
+          const current = JSON.parse(hash.get(credentialId));
+          result = Number(current.counter === previous);
+          if (result && previous !== next) hash.set(credentialId, updated);
+          break;
+        }
+        assert.equal(keyCount, 2);
+        if (key.includes("PSETEX")) {
+          assert.equal(field, 120_000);
+          result = Number(strings.has(session));
+          if (result) strings.set(target, value);
+        } else if (key.includes("HDEL")) {
+          result = strings.has(session) ? Number(hashes.get(target).delete(field)) : -1;
+        } else {
+          assert.match(key, /HSETNX/);
+          const hash = hashes.get(target) || new Map();
+          result = strings.has(session) ? Number(!hash.has(field)) : -1;
+          if (result === 1) {
+            hash.set(field, value);
+            hashes.set(target, hash);
+          }
+        }
+        break;
+      }
+      default:
+        assert.fail(`Unexpected Redis command ${command}`);
+    }
+    return Response.json({ result });
+  };
+}
+
+test("Vercel accepts the production domain and persists sessions and enrollments across function instances", async () => {
+  const productionOrigin = "https://passkeys.example.com";
+  const previewOrigin = "https://preview-demo.vercel.app";
+  const env = {
+    VERCEL_ENV: "production",
+    VERCEL_PROJECT_PRODUCTION_URL: new URL(productionOrigin).host,
+    VERCEL_URL: new URL(previewOrigin).host,
+    UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+    UPSTASH_REDIS_REST_TOKEN: "test-token",
+  };
+  const redis = redisDouble();
+  const coldStart = () => createVercelPasskeyHandler(env, redis);
+  const request = (handler, path, {
+    method = "GET", cookie, body, host = productionOrigin, requestOrigin = host,
+  } = {}) => handler(new Request(host + path, {
+    method,
+    headers: {
+      Origin: requestOrigin,
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  }));
+
+  const handler = coldStart();
+  const credentials = { username: "admin", password: "demo123" };
+  const loginPath = "/api/passkeys?route=session";
+  const optionsPath = "/api/passkeys?route=options";
+  const verifyPath = "/api/passkeys?route=register";
+  assert.equal((await request(createVercelPasskeyHandler({}), loginPath)).status, 503);
+  assert.equal((await request(handler, loginPath, { host: "https://other.example.com" })).status, 403);
+  const override = createVercelPasskeyHandler({ ...env, PASSKEY_ORIGIN: previewOrigin }, redis);
+  assert.equal((await request(override, loginPath)).status, 403);
+  assert.equal((await request(override, loginPath, { host: previewOrigin })).status, 200);
+  assert.equal((await request(handler, optionsPath, { method: "POST" })).status, 401);
+  assert.equal((await request(handler, loginPath, {
+    method: "POST", body: credentials, requestOrigin: previewOrigin,
+  })).status, 403);
+
+  const login = await request(handler, loginPath, { method: "POST", body: credentials });
+  assert.equal(login.status, 200);
+  const setCookie = login.headers.get("Set-Cookie");
+  assert.match(setCookie, /Path=\/demo-api; Max-Age=28800; HttpOnly; Secure; SameSite=Strict/);
+  const cookie = setCookie.split(";")[0];
+  assert.deepEqual(await login.json(), { account: { username: "admin", passkeys: [] } });
+
+  const issued = await request(coldStart(), optionsPath, { method: "POST", cookie });
+  assert.equal(issued.status, 200);
+  const options = await issued.json();
+  assert.equal(options.rp.id, "passkeys.example.com");
+
+  const wrongOrigin = registrationResponse(options, previewOrigin);
+  assert.equal((await request(coldStart(), verifyPath, { method: "POST", cookie, body: wrongOrigin })).status, 400);
+  const refreshed = await request(coldStart(), optionsPath, { method: "POST", cookie });
+  const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const credential = registrationResponse(await refreshed.json(), productionOrigin, keys);
+  const results = await Promise.all([
+    request(coldStart(), verifyPath, { method: "POST", cookie, body: credential }),
+    request(coldStart(), verifyPath, { method: "POST", cookie, body: credential }),
+  ]);
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 400]);
+
+  const account = await request(coldStart(), "/demo-api/session", { cookie });
+  assert.equal(account.headers.get("cache-control"), "no-store");
+  const listings = (await account.json()).account.passkeys;
+  assert.deepEqual(listings.map(item => item.credentialId), [credential.id]);
+  assert.equal(listings[0].publicKeyCose, undefined);
+  const newOptions = await request(coldStart(), optionsPath, { method: "POST", cookie });
+  assert.equal((await newOptions.json()).user.id, options.user.id);
+
+  const preview = await request(coldStart(), loginPath, { cookie, host: previewOrigin });
+  assert.deepEqual(await preview.json(), { account: null });
+  const logout = await request(coldStart(), loginPath, { method: "DELETE", cookie });
+  assert.match(logout.headers.get("Set-Cookie"), /Max-Age=0/);
+  assert.deepEqual(await (await request(coldStart(), loginPath, { cookie })).json(), { account: null });
+
+  const attempt = await request(coldStart(), "/api/passkeys?route=sign-in-options", {
+    method: "POST", body: { username: "admin" },
+  });
+  assert.equal(attempt.status, 200);
+  const attemptCookie = attempt.headers.get("set-cookie").split(";")[0];
+  const signInOptions = await attempt.json();
+  assert.deepEqual(signInOptions.allowCredentials.map(item => item.id), [credential.id]);
+  const proof = assertion(signInOptions, credential.id, options.user.id, keys.privateKey, productionOrigin);
+  const submitProof = () => request(coldStart(), "/api/passkeys?route=sign-in", {
+    method: "POST", cookie: attemptCookie, body: proof,
+  });
+  const accepted = await submitProof();
+  assert.equal(accepted.status, 200);
+  assert.equal((await submitProof()).status, 400);
+  const sessionCookie = accepted.headers.getSetCookie().find(header => header.startsWith("haxcms_passkey_session="));
+  assert.match(sessionCookie, /Secure; SameSite=Strict/);
+  const activeCookie = sessionCookie.split(";")[0];
+  assert.equal((await (await request(coldStart(), loginPath, { cookie: activeCookie })).json()).account.username, "admin");
+  const deletion = await request(coldStart(), verifyPath, {
+    method: "DELETE", cookie: activeCookie, body: { credentialId: credential.id },
+  });
+  assert.equal(deletion.status, 200);
+  const reloaded = await request(coldStart(), loginPath, { cookie: activeCookie });
+  assert.deepEqual((await reloaded.json()).account.passkeys, []);
 });

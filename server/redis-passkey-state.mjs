@@ -9,6 +9,18 @@ const saveCredentialWithSession = `
   if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
   return redis.call('HSETNX', KEYS[2], ARGV[1], ARGV[2])
 `;
+const removeCredentialWithSession = `
+  if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+  return redis.call('HDEL', KEYS[2], ARGV[1])
+`;
+const updateCredentialCounter = `
+  local current = redis.call('HGET', KEYS[1], ARGV[1])
+  if not current or cjson.decode(current).counter ~= tonumber(ARGV[2]) then return 0 end
+  if tonumber(ARGV[2]) ~= tonumber(ARGV[3]) then
+    redis.call('HSET', KEYS[1], ARGV[1], ARGV[4])
+  end
+  return 1
+`;
 
 /** One durable account per relying party. Session and challenge keys expire independently. */
 export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalThis.fetch }) {
@@ -17,6 +29,7 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
   const credentialsKey = prefix + ":passkeys";
   const sessionKey = id => prefix + ":session:" + id;
   const challengeKey = id => prefix + ":challenge:" + id;
+  const signInKey = id => prefix + ":sign-in:" + id;
 
   async function redis(...command) {
     const response = await fetchImpl(url, {
@@ -46,6 +59,17 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
       ]);
       return { userHandle, passkeys: values.map(value => JSON.parse(value)) };
     },
+    saveSignInChallenge: (id, challenge, lifetime) =>
+      redis("SET", signInKey(id), JSON.stringify(challenge), "PX", lifetime),
+    async consumeSignInChallenge(id) {
+      const value = await redis("GETDEL", signInKey(id));
+      return value ? JSON.parse(value) : undefined;
+    },
+    async updateCounter(credential, counter) {
+      const updated = await redis("EVAL", updateCredentialCounter, 1, credentialsKey,
+        credential.credentialId, credential.counter, counter, JSON.stringify({ ...credential, counter }));
+      return updated === 1;
+    },
     hasSession: async id => !!id && (await redis("EXISTS", sessionKey(id))) === 1,
     createSession: (id, lifetime) => redis("SET", sessionKey(id), "admin", "PX", lifetime),
     async deleteSession(id) {
@@ -64,6 +88,12 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
         passkey.credentialId, JSON.stringify(passkey));
       if (saved === -1) return "expired";
       return saved === 1 ? "saved" : "duplicate";
+    },
+    async removePasskey(id, credentialId) {
+      const removed = await redis("EVAL", removeCredentialWithSession, 2,
+        sessionKey(id), credentialsKey, credentialId);
+      if (removed === -1) return "expired";
+      return removed === 1 ? "removed" : "missing";
     },
   };
 }

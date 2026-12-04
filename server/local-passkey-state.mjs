@@ -7,6 +7,7 @@ export function createLocalPasskeyState({ directory, now = Date.now } = {}) {
   const path = directory || fileURLToPath(new URL(`../${privateDirectory}/`, import.meta.url));
   const store = openPasskeyStore(path, accountId);
   const sessions = new Map();
+  const signInChallenges = new Map();
 
   function currentSession(token) {
     const session = sessions.get(token);
@@ -17,6 +18,18 @@ export function createLocalPasskeyState({ directory, now = Date.now } = {}) {
 
   return {
     account: () => store.account(accountId),
+    saveSignInChallenge(token, challenge) {
+      for (const [id, pending] of signInChallenges) {
+        if (pending.expiresAt <= now()) signInChallenges.delete(id);
+      }
+      signInChallenges.set(token, challenge);
+    },
+    consumeSignInChallenge(token) {
+      const challenge = signInChallenges.get(token);
+      signInChallenges.delete(token);
+      return challenge;
+    },
+    updateCounter: (credential, counter) => store.updateCounter(accountId, credential, counter),
     hasSession: token => !!currentSession(token),
     createSession(token, lifetime) {
       for (const [key, session] of sessions) {
@@ -41,6 +54,10 @@ export function createLocalPasskeyState({ directory, now = Date.now } = {}) {
     addPasskey(token, passkey) {
       if (!currentSession(token)) return "expired";
       return store.add(accountId, passkey) ? "saved" : "duplicate";
+    },
+    removePasskey(token, credentialId) {
+      if (!currentSession(token)) return "expired";
+      return store.remove(accountId, credentialId) ? "removed" : "missing";
     },
   };
 }

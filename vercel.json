@@ -3,9 +3,12 @@
   "framework": null,
   "installCommand": "npm ci",
   "buildCommand": "npm run build",
+  "devCommand": "npm run start -- --port $PORT",
   "outputDirectory": "public",
   "rewrites": [
     { "source": "/demo-api/session", "destination": "/api/passkeys?route=session" },
+    { "source": "/demo-api/passkey-sign-in/options", "destination": "/api/passkeys?route=sign-in-options" },
+    { "source": "/demo-api/passkey-sign-in", "destination": "/api/passkeys?route=sign-in" },
     { "source": "/demo-api/passkeys/options", "destination": "/api/passkeys?route=options" },
     { "source": "/demo-api/passkeys", "destination": "/api/passkeys?route=register" }
   ]

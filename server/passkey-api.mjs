@@ -1,5 +1,8 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { generateRegistrationOptions, verifyRegistrationResponse } from "@simplewebauthn/server";
+import {
+  generateAuthenticationOptions, generateRegistrationOptions,
+  verifyAuthenticationResponse, verifyRegistrationResponse,
+} from "@simplewebauthn/server";
 import { createLocalPasskeyState } from "./local-passkey-state.mjs";
 import { privateDirectory } from "./passkey-store.mjs";
 
@@ -7,11 +10,19 @@ const challengeLifetime = 120_000;
 const sessionLifetime = 8 * 60 * 60 * 1000;
 export const apiPath = "/demo-api";
 const cookieName = "haxcms_passkey_session";
+const signInCookie = "haxcms_passkey_sign_in";
 const routes = {
   "/session": ["GET", "POST", "DELETE"],
+  "/passkey-sign-in/options": ["POST"],
+  "/passkey-sign-in": ["POST"],
   "/passkeys/options": ["POST"],
-  "/passkeys": ["POST"],
+  "/passkeys": ["POST", "DELETE"],
 };
+
+function readToken(context, name, options) {
+  const cookie = context.cookies.get(name, options);
+  return /^[A-Za-z0-9_-]{43}$/.test(cookie) ? cookie : undefined;
+}
 
 function requestError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -41,8 +52,10 @@ async function readJSON(context) {
 export function createPasskeyApi({
   directory,
   now = Date.now,
+  pathPrefix = apiPath,
   state = createLocalPasskeyState({ directory, now }),
-  allowedOrigin = origin => /^http:\/\/localhost(?::\d+)?$/.test(origin),
+  requestOrigin = context => `${context.protocol}://${context.host}`,
+  allowedOrigin = origin => /^https?:\/\/localhost(?::\d+)?$/.test(origin),
 } = {}) {
   const username = "admin";
   const salt = randomBytes(16);
@@ -56,6 +69,80 @@ export function createPasskeyApi({
     };
   }
 
+  async function signIn(context, previousToken, options) {
+    const account = await accountSummary();
+    const token = randomBytes(32).toString("base64url");
+    await state.deleteSession(previousToken);
+    await state.createSession(token, sessionLifetime);
+    context.cookies.set(cookieName, token, { ...options, maxAge: sessionLifetime });
+    context.body = { account };
+  }
+
+  async function signInWithPasskey(context, route, origin, sessionToken, cookieOptions) {
+    const rpID = new URL(origin).hostname;
+    const attempt = readToken(context, signInCookie, cookieOptions);
+    const pending = attempt && await state.consumeSignInChallenge(attempt);
+    if (route.endsWith("/options")) {
+      const { username: submittedUsername } = await readJSON(context);
+      if (submittedUsername !== username) {
+        throw requestError(401, "Passkey sign-in isn't available for this username.");
+      }
+      const { userHandle, passkeys } = await state.account();
+      if (!passkeys.length) {
+        throw requestError(404, "No passkey is enrolled for this account. Sign in with your password to add one.");
+      }
+      const options = await generateAuthenticationOptions({
+        rpID,
+        userVerification: "required",
+        timeout: challengeLifetime,
+        allowCredentials: passkeys.map(({ credentialId, transports }) => ({ id: credentialId, transports })),
+      });
+      const id = randomBytes(32).toString("base64url");
+      await state.saveSignInChallenge(id, {
+        challenge: options.challenge, origin, userHandle, expiresAt: now() + challengeLifetime,
+      }, challengeLifetime);
+      context.cookies.set(signInCookie, id, { ...cookieOptions, maxAge: challengeLifetime });
+      context.body = options;
+      return;
+    }
+
+    context.cookies.set(signInCookie, null, cookieOptions);
+    if (!pending || pending.origin !== origin || pending.expiresAt <= now()) {
+      throw requestError(400, "The passkey sign-in request expired or was already used. Try again.");
+    }
+    const response = await readJSON(context);
+    const { userHandle, passkeys } = await state.account();
+    const credential = passkeys.find(passkey => passkey.credentialId === response.id);
+    const returnedHandle = response.response && response.response.userHandle;
+    if (pending.userHandle !== userHandle || !credential || !response.response ||
+      (returnedHandle != null && returnedHandle !== pending.userHandle)) {
+      throw requestError(401, "This passkey isn't enrolled for this account.");
+    }
+
+    let result;
+    try {
+      result = await verifyAuthenticationResponse({
+        response,
+        expectedChallenge: pending.challenge,
+        expectedOrigin: origin,
+        expectedRPID: rpID,
+        requireUserVerification: true,
+        credential: {
+          id: credential.credentialId,
+          publicKey: Buffer.from(credential.publicKeyCose, "base64url"),
+          counter: credential.counter,
+        },
+      });
+    } catch {
+      throw requestError(401, "Could not verify the passkey. Try again.");
+    }
+    if (!result.verified) throw requestError(401, "Could not verify the passkey. Try again.");
+    if (pending.expiresAt <= now() || !await state.updateCounter(credential, result.authenticationInfo.newCounter)) {
+      throw requestError(401, "The passkey sign-in request expired or changed. Try again.");
+    }
+    await signIn(context, sessionToken, cookieOptions);
+  }
+
   return async (context, next) => {
     let path;
     try {
@@ -64,20 +151,20 @@ export function createPasskeyApi({
       context.status = 400;
       return;
     }
-    // The dev server serves hidden directories, including files referenced by inline module requests.
+    // The dev server can serve hidden files, including sources referenced by inline module requests.
     const inlineSources = new URLSearchParams(context.querystring).getAll("source");
-    if ([path, ...inlineSources].some(value => typeof value === "string" &&
-      value.toLowerCase().split(/[/\\]/).includes(privateDirectory))) {
+    if ([path, ...inlineSources].some(value => value.toLowerCase().split(/[/\\]/).some(part =>
+      part === privateDirectory || part === ".vercel" || part === ".env" || part.startsWith(".env.")))) {
       context.status = 404;
       return;
     }
 
-    if (!path.startsWith(apiPath + "/")) return next();
+    if (!path.startsWith(pathPrefix + "/")) return next();
     context.type = "application/json";
     context.set("Cache-Control", "no-store");
-    const route = path.slice(apiPath.length);
+    const route = path.slice(pathPrefix.length);
     const methods = Object.hasOwn(routes, route) ? routes[route] : undefined;
-    const origin = `${context.protocol}://${context.host}`;
+    const origin = requestOrigin(context);
 
     try {
       if (!allowedOrigin(origin)) throw requestError(403, "Open the demo on its configured origin.");
@@ -91,10 +178,9 @@ export function createPasskeyApi({
       }
 
       const cookieOptions = {
-        signed: false, httpOnly: true, sameSite: "strict", path: apiPath, secure: context.protocol === "https",
+        signed: false, httpOnly: true, sameSite: "strict", path: pathPrefix, secure: context.protocol === "https",
       };
-      const cookie = context.cookies.get(cookieName, cookieOptions);
-      const token = /^[A-Za-z0-9_-]{43}$/.test(cookie) ? cookie : undefined;
+      const token = readToken(context, cookieName, cookieOptions);
       if (route === "/session") {
         if (context.method === "GET") {
           const active = await state.hasSession(token);
@@ -110,17 +196,27 @@ export function createPasskeyApi({
           if (submittedUsername !== username || !valid) {
             throw requestError(401, "Username or password was incorrect.");
           }
-          const account = await accountSummary();
-          const newToken = randomBytes(32).toString("base64url");
-          await state.deleteSession(token);
-          await state.createSession(newToken, sessionLifetime);
-          context.cookies.set(cookieName, newToken, { ...cookieOptions, maxAge: sessionLifetime });
-          context.body = { account };
+          await signIn(context, token, cookieOptions);
         }
+        return;
+      }
+      if (route.startsWith("/passkey-sign-in")) {
+        await signInWithPasskey(context, route, origin, token, cookieOptions);
         return;
       }
 
       if (!await state.hasSession(token)) throw requestError(401, "Your session expired. Sign in again.");
+      if (context.method === "DELETE") {
+        const { credentialId } = await readJSON(context);
+        if (typeof credentialId !== "string" || !credentialId) {
+          throw requestError(400, "Send the credential ID of the passkey to remove.");
+        }
+        const removed = await state.removePasskey(token, credentialId);
+        if (removed === "expired") throw requestError(401, "Your session ended. Sign in again.");
+        if (removed === "missing") throw requestError(404, "This passkey isn't enrolled for this account.");
+        context.body = { account: await accountSummary() };
+        return;
+      }
       const rpID = new URL(origin).hostname;
       if (route === "/passkeys/options") {
         const { userHandle, passkeys } = await state.account();

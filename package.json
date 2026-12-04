@@ -19,7 +19,7 @@
     "main": "haxcms-passkey-demo.js",
     "module": "haxcms-passkey-demo.js",
     "scripts": {
-      "start": "web-dev-server",
+      "start": "node --watch node_modules/@web/dev-server/dist/bin.js",
       "build": "rimraf public && rollup -c rollup.config.js && npm run analyze",
       "analyze": "cem analyze --litelement --exclude public",
       "dddaudit": "hax audit",

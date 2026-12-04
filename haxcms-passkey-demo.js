@@ -4,25 +4,27 @@
  */
 import { LitElement, html } from "lit";
 import { DDDSuper } from "@haxtheweb/d-d-d/d-d-d.js";
+import { HaxUiAdminControls } from "@haxtheweb/d-d-d/lib/HaxUiAdminControls.js";
+import { HaxUiAdminTokens } from "@haxtheweb/d-d-d/lib/HaxUiAdminTokens.js";
 import { I18NMixin } from "@haxtheweb/i18n-manager/lib/I18NMixin.js";
 import "@haxtheweb/rpg-character/rpg-character.js";
 import "@haxtheweb/simple-fields/lib/simple-fields-field.js";
 import "@haxtheweb/simple-icon/lib/simple-icon-lite.js";
-import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
+import { browserSupportsWebAuthn, startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { authenticationStyles } from "./lib/authentication-styles.js";
 import { haxUiStyles } from "./lib/hax-ui-styles.js";
 
 const icons = {
   key: new URL("./icons/key.svg", import.meta.url).href,
   login: new URL("./icons/login.svg", import.meta.url).href,
+  delete: new URL("./icons/delete.svg", import.meta.url).href,
   visibility: new URL("./icons/visibility.svg", import.meta.url).href,
   visibilityOff: new URL("./icons/visibility-off.svg", import.meta.url).href,
 };
 const localesPath = new URL("./locales/", import.meta.url).href.slice(0, -1);
-const demoAccount = { username: "admin", password: "demo123" };
 
 /**
- * Password sign-in and passkey enrollment for the local HAXCMS demo.
+ * Password sign-in, passkey enrollment, and passkey sign-in for the HAXCMS demo.
  * @demo index.html
  * @element haxcms-passkey-demo
  */
@@ -39,6 +41,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       _ready: { state: true },
       _busy: { state: true },
       _supported: { state: true },
+      _passwordStep: { state: true },
+      _offerPasskey: { state: true },
       _showPassword: { state: true },
       _username: { state: true },
       _password: { state: true },
@@ -48,7 +52,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
   }
 
   static get styles() {
-    return [super.styles, haxUiStyles, authenticationStyles];
+    return [super.styles, ...HaxUiAdminTokens, ...HaxUiAdminControls, haxUiStyles, authenticationStyles];
   }
 
   constructor() {
@@ -61,10 +65,15 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._username = "";
     this._password = "";
     this._showPassword = false;
+    this._passwordStep = false;
+    this._offerPasskey = false;
     this.t = {
       ...this.t,
       loginTitle: "Login to HAX",
-      loginDescription: "Enter your demo account username and password.",
+      enterUsername: "Enter User name",
+      next: "Next",
+      welcomeBack: "Welcome back, {username}!",
+      notYou: "Not you?",
       username: "Username",
       password: "Password",
       usernamePlaceholder: "Enter your username",
@@ -73,16 +82,24 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       hidePassword: "Hide password",
       login: "Login",
       signingIn: "Signing in…",
-      demoCredentials: "Demo credentials",
+      passkeyLogin: "Sign in with a passkey",
+      passkeyLoginSuccess: "You signed in with your passkey.",
       accountTitle: "Account security",
       signedIn: "Signed in as",
       addPasskey: "Add a passkey",
+      addPasskeyTitle: "Add a passkey?",
+      addPasskeyDescription: "Use a passkey to sign in next time.",
+      notNow: "Not now",
       empty: "No passkeys enrolled.",
       passkey: "Passkey",
       credentialId: "Credential ID",
       signOut: "Sign out",
       passkeyPrompt: "Follow the prompt from your browser or device.",
       passkeyAdded: "Passkey added to this account.",
+      deletePasskey: "Delete passkey",
+      deletePasskeyConfirm: "This passkey will no longer sign in to this account.",
+      passkeyDeleted: "Passkey deleted from this account.",
+      cancel: "Cancel",
       passkeyCancelled: "The passkey prompt was canceled or timed out. You can try again.",
       passkeysUnsupported: "Passkeys are unavailable in this browser.",
       sessionExpired: "Your session ended. Sign in again.",
@@ -106,6 +123,10 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     } finally {
       this._busy = false;
     }
+    if (this._ready && !this._account) {
+      await this.updateComplete;
+      this.renderRoot.querySelector("#username").focus();
+    }
   }
 
   render() {
@@ -116,16 +137,15 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
           <header class="titlebar">
             <h1 id="authentication-title" tabindex="-1">
               <simple-icon-lite src=${icons.key} aria-hidden="true"></simple-icon-lite>
-              ${account ? this.t.accountTitle : this.title || this.t.loginTitle}
+              ${account ? (this._offerPasskey ? this.t.addPasskeyTitle : this.t.accountTitle) : this.title || this.t.loginTitle}
             </h1>
           </header>
-          <div class="prompt-content">
-            <rpg-character seed=${account ? account.username : "admin"} height="95" width="75" aria-hidden="true"></rpg-character>
-            <p class="welcome">
-              ${account ? html`${this.t.signedIn} <strong>${account.username}</strong>.` : this.t.loginDescription}
-            </p>
+          <div class=${!account && this._passwordStep ? "prompt-content password-step" : "prompt-content"}>
+            <rpg-character seed=${account ? account.username : this._passwordStep ? this._username : "admin"}
+              height="95" width="75" aria-hidden="true"></rpg-character>
+            <p class="welcome">${this._renderWelcome(account)}</p>
             ${this._error ? html`<p class="error-message" role="alert">${this._error}</p>` : ""}
-            ${account ? this._renderAccount(account) : this._renderLogin()}
+            ${account ? (this._offerPasskey ? this._renderEnrollmentOffer() : this._renderAccount(account)) : this._renderLogin()}
             <p class="welcome notice" role="status">${this._notice}</p>
           </div>
         </main>
@@ -133,40 +153,77 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     `;
   }
 
+  _renderWelcome(account) {
+    if (account) return html`${this.t.signedIn} <strong>${account.username}</strong>.`;
+    if (!this._passwordStep) return this.t.enterUsername;
+    return html`
+      ${this.t.welcomeBack.replace("{username}", () => this._username)}
+      <button class="text-button switch-account" type="button" ?disabled=${this._busy} @click=${this._changeUsername}>
+        ${this.t.notYou}
+      </button>
+    `;
+  }
+
   _renderLogin() {
     const disabled = this._busy || !this._ready;
+    const passwordStep = this._passwordStep;
     return html`
-      <form @submit=${this._signIn} @keydown=${this._submitOnEnter}>
-        <div class="field">
+      <form @submit=${passwordStep ? this._signIn : this._continueToPassword} @keydown=${this._submitOnEnter}>
+        ${passwordStep ? html`
+          <div class="field password-input">
+            <simple-fields-field id="password" label=${this.t.password}
+              placeholder=${this.t.passwordPlaceholder} autocomplete="current-password"
+              type=${this._showPassword ? "text" : "password"}
+              .value=${this._password} ?disabled=${disabled}
+              @value-changed=${this._updatePassword}></simple-fields-field>
+            <button type="button" class="show-password" ?disabled=${disabled}
+              aria-label=${this._showPassword ? this.t.hidePassword : this.t.showPassword}
+              aria-pressed=${String(this._showPassword)} @click=${this._togglePassword}>
+              <simple-icon-lite src=${this._showPassword ? icons.visibility : icons.visibilityOff}
+                aria-hidden="true"></simple-icon-lite>
+            </button>
+          </div>
+        ` : html`<div class="field">
           <simple-fields-field id="username" label=${this.t.username}
             placeholder=${this.t.usernamePlaceholder} autocomplete="username"
             .value=${this._username} ?disabled=${disabled}
             @value-changed=${this._updateUsername}></simple-fields-field>
-        </div>
-        <div class="field password-input">
-          <simple-fields-field id="password" label=${this.t.password}
-            placeholder=${this.t.passwordPlaceholder} autocomplete="current-password"
-            type=${this._showPassword ? "text" : "password"}
-            .value=${this._password} ?disabled=${disabled}
-            @value-changed=${this._updatePassword}></simple-fields-field>
-          <button type="button" class="show-password" ?disabled=${disabled}
-            aria-label=${this._showPassword ? this.t.hidePassword : this.t.showPassword}
-            aria-pressed=${String(this._showPassword)} @click=${this._togglePassword}>
-            <simple-icon-lite src=${this._showPassword ? icons.visibility : icons.visibilityOff}
-              aria-hidden="true"></simple-icon-lite>
-          </button>
-        </div>
-        <button class="continue-button" type="submit" ?disabled=${disabled || !this._username || !this._password}>
-          <simple-icon-lite src=${icons.login} aria-hidden="true"></simple-icon-lite>
-          ${this._ready && this._busy ? this.t.signingIn : this.t.login}
+        </div>`}
+        <button class="continue-button" type="submit"
+          ?disabled=${disabled || !(passwordStep ? this._password : this._username.trim())}>
+          ${passwordStep ? html`
+            <simple-icon-lite src=${icons.login} aria-hidden="true"></simple-icon-lite>
+            ${this._busy ? this.t.signingIn : this.t.login}
+          ` : html`<span aria-hidden="true">→</span> ${this.t.next}`}
         </button>
       </form>
-      <details class="demo-accounts">
-        <summary>${this.t.demoCredentials}</summary>
-        <dl>
-          <div><dt>${demoAccount.username}</dt><dd><code>${demoAccount.password}</code></dd></div>
-        </dl>
-      </details>
+      ${passwordStep && this._supported ? html`
+        <button class="text-button passkey-login" type="button" ?disabled=${disabled} @click=${this._signInWithPasskey}>
+          ${this.t.passkeyLogin}
+        </button>
+      ` : ""}
+    `;
+  }
+
+  _renderAddPasskeyButton() {
+    return html`
+      <button class="continue-button add-passkey" type="button" ?disabled=${this._busy || !this._supported}
+        @click=${this._addPasskey}>
+        <simple-icon-lite src=${icons.key} aria-hidden="true"></simple-icon-lite>
+        ${this.t.addPasskey}
+      </button>
+    `;
+  }
+
+  _renderEnrollmentOffer() {
+    return html`
+      <p class="welcome">${this.t.addPasskeyDescription}</p>
+      <div class="account-actions">
+        ${this._renderAddPasskeyButton()}
+        <button class="text-button" type="button" ?disabled=${this._busy} @click=${this._dismissEnrollment}>
+          ${this.t.notNow}
+        </button>
+      </div>
     `;
   }
 
@@ -176,8 +233,17 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         <ul class="passkeys" aria-label=${this.t.accountTitle}>
           ${account.passkeys.map(passkey => html`
             <li>
-              <strong>${this.t.passkey}</strong>
-              <time datetime=${passkey.createdAt}>${new Date(passkey.createdAt).toLocaleDateString()}</time>
+              <div class="passkey-row">
+                <div>
+                  <strong>${this.t.passkey}</strong>
+                  <time datetime=${passkey.createdAt}>${new Date(passkey.createdAt).toLocaleDateString()}</time>
+                </div>
+                <button class="hax-ui-icon-btn danger" type="button" ?disabled=${this._busy}
+                  aria-label=${this.t.deletePasskey} title=${this.t.deletePasskey}
+                  data-credential-id=${passkey.credentialId} @click=${this._confirmPasskeyDeletion}>
+                  <simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>
+                </button>
+              </div>
               <details>
                 <summary>${this.t.credentialId}</summary>
                 <code>${passkey.credentialId}</code>
@@ -187,21 +253,70 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         </ul>
       ` : html`<p class="welcome">${this.t.empty}</p>`}
       <div class="account-actions">
-        <button class="continue-button" type="button" ?disabled=${this._busy || !this._supported}
-          @click=${this._addPasskey}>
-          <simple-icon-lite src=${icons.key} aria-hidden="true"></simple-icon-lite>
-          ${this.t.addPasskey}
-        </button>
+        ${this._renderAddPasskeyButton()}
         ${!this._supported ? html`<p class="welcome">${this.t.passkeysUnsupported}</p>` : ""}
         <button class="text-button" type="button" ?disabled=${this._busy} @click=${this._signOut}>
           ${this.t.signOut}
         </button>
       </div>
+      <dialog class="delete-passkey-dialog" aria-labelledby="delete-passkey-title" aria-describedby="delete-passkey-detail">
+        <h2 id="delete-passkey-title">${this.t.deletePasskey}</h2>
+        <p id="delete-passkey-detail">${this.t.deletePasskeyConfirm}</p>
+        <form class="delete-passkey-actions" method="dialog">
+          <button class="hax-ui-btn" type="submit" autofocus>${this.t.cancel}</button>
+          <button class="hax-ui-btn danger" type="button" @click=${this._removePasskey}>
+            <simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>
+            ${this.t.deletePasskey}
+          </button>
+        </form>
+      </dialog>
     `;
   }
 
   _updateUsername(event) {
     this._username = event.currentTarget.value || "";
+  }
+
+  async _continueToPassword(event) {
+    event.preventDefault();
+    const username = this._username.trim();
+    if (this._busy || !this._ready || !username) return;
+    this._username = username;
+    this._notice = "";
+    this._error = "";
+    this._passwordStep = true;
+    await this.updateComplete;
+    this.renderRoot.querySelector("#password").focus();
+  }
+
+  _resetLogin() {
+    this._username = "";
+    this._password = "";
+    this._showPassword = false;
+    this._passwordStep = false;
+    this._offerPasskey = false;
+  }
+
+  _handleExpiredSession() {
+    this._account = null;
+    this._resetLogin();
+    this._error = this.t.sessionExpired;
+  }
+
+  async _changeUsername() {
+    this._resetLogin();
+    this._error = "";
+    this._notice = "";
+    await this.updateComplete;
+    this.renderRoot.querySelector("#username").focus();
+  }
+
+  async _dismissEnrollment() {
+    this._offerPasskey = false;
+    this._error = "";
+    this._notice = "";
+    await this.updateComplete;
+    this.renderRoot.querySelector("h1").focus();
   }
 
   _updatePassword(event) {
@@ -220,7 +335,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
   }
 
   async _request(path, method = "GET", body) {
-    const response = await globalThis.fetch(`/demo-api${path}`, {
+    const api = globalThis.location.hostname === "localhost" ? "/local-demo-api" : "/demo-api";
+    const response = await globalThis.fetch(`${api}${path}`, {
       method,
       cache: "no-store",
       headers: body ? { "Content-Type": "application/json" } : undefined,
@@ -247,6 +363,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         password: this._password,
       });
       this._account = account;
+      this._offerPasskey = this._supported && !account.passkeys.length;
       this._showPassword = false;
     } catch (error) {
       this._error = error.message;
@@ -256,6 +373,29 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     }
     await this.updateComplete;
     this.renderRoot.querySelector(this._account ? "h1" : "#password").focus();
+  }
+
+  async _signInWithPasskey() {
+    if (this._busy || !this._ready || !this._supported || !this._passwordStep || !this._username) return;
+    this._busy = true;
+    this._error = "";
+    this._notice = this.t.passkeyPrompt;
+    try {
+      const optionsJSON = await this._request("/passkey-sign-in/options", "POST", { username: this._username });
+      const response = await startAuthentication({ optionsJSON });
+      const { account } = await this._request("/passkey-sign-in", "POST", response);
+      this._account = account;
+      this._password = "";
+      this._showPassword = false;
+      this._notice = this.t.passkeyLoginSuccess;
+    } catch (error) {
+      this._notice = "";
+      this._error = error.name === "NotAllowedError" ? this.t.passkeyCancelled : error.message;
+    } finally {
+      this._busy = false;
+    }
+    await this.updateComplete;
+    this.renderRoot.querySelector(this._account ? "h1" : ".passkey-login").focus();
   }
 
   async _addPasskey() {
@@ -268,12 +408,12 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       const response = await startRegistration({ optionsJSON });
       const { account } = await this._request("/passkeys", "POST", response);
       this._account = account;
+      this._offerPasskey = false;
       this._notice = this.t.passkeyAdded;
     } catch (error) {
       this._notice = "";
       if (error.status === 401) {
-        this._account = null;
-        this._error = this.t.sessionExpired;
+        this._handleExpiredSession();
       } else if (error.name === "NotAllowedError") {
         this._notice = this.t.passkeyCancelled;
       } else {
@@ -286,6 +426,38 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this.renderRoot.querySelector(this._account ? ".account-actions .continue-button" : "#username").focus();
   }
 
+  _confirmPasskeyDeletion(event) {
+    if (this._busy) return;
+    this._deletePasskeyButton = event.currentTarget;
+    this.renderRoot.querySelector(".delete-passkey-dialog").showModal();
+  }
+
+  async _removePasskey() {
+    if (this._busy || !this._account) return;
+    const button = this._deletePasskeyButton;
+    this.renderRoot.querySelector(".delete-passkey-dialog").close();
+    this._deletePasskeyButton = null;
+    this._busy = true;
+    this._error = "";
+    this._notice = "";
+    let removed = false;
+    try {
+      const { account } = await this._request("/passkeys", "DELETE", { credentialId: button.dataset.credentialId });
+      this._account = account;
+      this._notice = this.t.passkeyDeleted;
+      removed = true;
+    } catch (error) {
+      if (error.status === 401) this._handleExpiredSession();
+      else this._error = error.message;
+    } finally {
+      this._busy = false;
+    }
+    await this.updateComplete;
+    const target = this._account ? (removed ? this.renderRoot.querySelector("h1") : button)
+      : this.renderRoot.querySelector("#username");
+    target.focus();
+  }
+
   async _signOut() {
     if (this._busy) return;
     this._busy = true;
@@ -294,7 +466,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     try {
       await this._request("/session", "DELETE");
       this._account = null;
-      this._username = "";
+      this._resetLogin();
     } catch (error) {
       this._error = error.message;
     } finally {

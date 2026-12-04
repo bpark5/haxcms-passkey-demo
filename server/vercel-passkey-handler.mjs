@@ -1,7 +1,10 @@
 import { apiPath, createPasskeyApi } from "./passkey-api.mjs";
 import { createRedisPasskeyState } from "./redis-passkey-state.mjs";
 
-const routes = { session: "/session", options: "/passkeys/options", register: "/passkeys" };
+const routes = {
+  session: "/session", options: "/passkeys/options", register: "/passkeys",
+  "sign-in-options": "/passkey-sign-in/options", "sign-in": "/passkey-sign-in",
+};
 
 function httpsOrigin(value) {
   if (!value) return undefined;
@@ -14,16 +17,17 @@ function httpsOrigin(value) {
 }
 
 function allowedOrigins(env) {
-  if (env.PASSKEY_ORIGIN) return new Set([httpsOrigin(env.PASSKEY_ORIGIN)]);
+  if (env.PASSKEY_ORIGIN) return new Set([httpsOrigin(env.PASSKEY_ORIGIN)].filter(Boolean));
   const hosts = [env.VERCEL_URL, env.VERCEL_BRANCH_URL];
   if (env.VERCEL_ENV === "production") hosts.push(env.VERCEL_PROJECT_PRODUCTION_URL);
-  return new Set(hosts.filter(Boolean).map(host => httpsOrigin("https://" + host)));
+  return new Set(hosts.filter(Boolean).map(host => httpsOrigin("https://" + host)).filter(Boolean));
 }
 
 export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
   const origins = allowedOrigins(env);
-  const redisURL = httpsOrigin(env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL);
-  const redisToken = env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN;
+  const upstashConfigured = env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN;
+  const redisURL = httpsOrigin(upstashConfigured ? env.UPSTASH_REDIS_REST_URL : env.KV_REST_API_URL);
+  const redisToken = upstashConfigured ? env.UPSTASH_REDIS_REST_TOKEN : env.KV_REST_API_TOKEN;
   const handlers = new Map();
 
   return async request => {
@@ -31,7 +35,7 @@ export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
     const headers = new Headers({ "Cache-Control": "no-store" });
     const json = (body, status) => Response.json(body, { status, headers });
 
-    if (![...origins].some(Boolean) || !redisURL || !redisToken) {
+    if (!origins.size || !redisURL || !redisToken) {
       return json({ message: "The hosted demo is missing its Redis or HTTPS origin configuration." }, 503);
     }
     if (!origins.has(url.origin)) {
