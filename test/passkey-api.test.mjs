@@ -160,6 +160,15 @@ test("only admin can sign in and enroll a durable passkey with a single-use sess
     assert.ok(stored[0].publicKeyCose);
     assert.equal(stored[0].counter, 0);
 
+    const rename = (credentialId, name, cookie) => call(api, "/local-demo-api/passkeys", {
+      method: "PATCH", body: { credentialId, name }, cookie,
+    });
+    assert.equal((await rename(credential.id, "Laptop")).status, 401);
+    assert.equal((await rename(credential.id, "   ", admin)).status, 400);
+    assert.equal((await rename(credential.id, "x".repeat(81), admin)).status, 400);
+    assert.equal((await rename(previousAccount.passkeys[0].credentialId, "Other", admin)).status, 404);
+    assert.equal((await rename(credential.id, "  Laptop  ", admin)).body.account.passkeys[0].name, "Laptop");
+
     api = restart();
     assert.equal(await view(admin), null);
     const unknownAccount = await loginOptions("alice");
@@ -193,6 +202,7 @@ test("only admin can sign in and enroll a durable passkey with a single-use sess
     const adminView = await view(newSession);
     assert.deepEqual(adminView.passkeys.map(item => item.credentialId), [credential.id]);
     assert.equal(adminView.passkeys[0].publicKeyCose, undefined);
+    assert.equal(adminView.passkeys[0].name, "Laptop");
     const second = registrationResponse((await options(newSession)).body);
     assert.equal((await verify(newSession, second)).status, 201);
     const remove = (credentialId, cookie, requestOrigin) => call(api, "/local-demo-api/passkeys", {
@@ -254,11 +264,11 @@ function redisDouble() {
         const [keyCount, session, target, field, value] = args;
         if (keyCount === 1) {
           assert.match(key, /HGET/);
-          const [hashKey, credentialId, previous, next, updated] = args.slice(1);
+          const [hashKey, credentialId, previous, next] = args.slice(1);
           const hash = hashes.get(hashKey);
           const current = JSON.parse(hash.get(credentialId));
           result = Number(current.counter === previous);
-          if (result && previous !== next) hash.set(credentialId, updated);
+          if (result && previous !== next) hash.set(credentialId, JSON.stringify({ ...current, counter: next }));
           break;
         }
         assert.equal(keyCount, 2);
@@ -268,6 +278,16 @@ function redisDouble() {
           if (result) strings.set(target, value);
         } else if (key.includes("HDEL")) {
           result = strings.has(session) ? Number(hashes.get(target).delete(field)) : -1;
+        } else if (key.includes("HGET")) {
+          const hash = hashes.get(target);
+          if (!strings.has(session)) {
+            result = -1;
+          } else if (!hash || !hash.has(field)) {
+            result = 0;
+          } else {
+            hash.set(field, JSON.stringify({ ...JSON.parse(hash.get(field)), name: value }));
+            result = 1;
+          }
         } else {
           assert.match(key, /HSETNX/);
           const hash = hashes.get(target) || new Map();
@@ -353,6 +373,11 @@ test("Vercel accepts the production domain and persists sessions and enrollments
   const listings = (await account.json()).account.passkeys;
   assert.deepEqual(listings.map(item => item.credentialId), [credential.id]);
   assert.equal(listings[0].publicKeyCose, undefined);
+  const rename = await request(coldStart(), verifyPath, {
+    method: "PATCH", cookie, body: { credentialId: credential.id, name: "Security key" },
+  });
+  assert.equal(rename.status, 200);
+  assert.equal((await rename.json()).account.passkeys[0].name, "Security key");
   const newOptions = await request(coldStart(), optionsPath, { method: "POST", cookie });
   assert.equal((await newOptions.json()).user.id, options.user.id);
 
@@ -375,6 +400,7 @@ test("Vercel accepts the production domain and persists sessions and enrollments
   });
   const accepted = await submitProof();
   assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).account.passkeys[0].name, "Security key");
   assert.equal((await submitProof()).status, 400);
   const sessionCookie = accepted.headers.getSetCookie().find(header => header.startsWith("haxcms_passkey_session="));
   assert.match(sessionCookie, /Secure; SameSite=Strict/);

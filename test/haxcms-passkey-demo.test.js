@@ -39,6 +39,11 @@ describe("HaxcmsPasskeyDemo test", () => {
         savedPasskeys = savedPasskeys.filter(item => item.credentialId !== credentialId);
         return Promise.resolve(Response.json({ account: { username: "admin", passkeys: savedPasskeys } }));
       }
+      if (url === "/local-demo-api/passkeys" && options.method === "PATCH") {
+        const { credentialId, name } = JSON.parse(options.body);
+        savedPasskeys = savedPasskeys.map(item => item.credentialId === credentialId ? { ...item, name } : item);
+        return Promise.resolve(Response.json({ account: { username: "admin", passkeys: savedPasskeys } }));
+      }
       if (url !== "/local-demo-api/session") return fetch(url, options);
       if (options.method !== "POST") return Promise.resolve(Response.json({ account: null }));
       const attempt = JSON.parse(options.body);
@@ -115,6 +120,23 @@ describe("HaxcmsPasskeyDemo test", () => {
     await logIn();
     await waitUntil(() => root.querySelector(".passkey-row"));
     expect(root.querySelector("h1").textContent.trim()).to.equal("Account security");
+    expect(root.querySelector(".passkey-row strong").textContent).to.equal("Passkey");
+    const renameButton = root.querySelector(".rename-passkey");
+    expect(renameButton.getAttribute("aria-label")).to.equal("Rename passkey");
+    expect(renameButton.querySelector("simple-icon-lite").src).to.include("/icons/edit.svg");
+    renameButton.click();
+    const renameDialog = root.querySelector(".rename-passkey-dialog");
+    expect(renameDialog.open).to.equal(true);
+    expect(root.querySelector("#passkey-name").label).to.equal("Passkey name");
+    renameDialog.querySelector('button[type="submit"]').click();
+    await waitUntil(() => renameDialog.querySelector('[role="alert"]'));
+    fill("passkey-name", "  Laptop  ");
+    renameDialog.querySelector('button[type="submit"]').click();
+    await waitUntil(() => root.querySelector(".passkey-row strong").textContent === "Laptop");
+    root.querySelector(".rename-passkey").click();
+    expect(root.querySelector("#passkey-name").value).to.equal("Laptop");
+    renameDialog.querySelector('button[type="button"]').click();
+    expect(renameDialog.open).to.equal(false);
     const deleteButton = root.querySelector(".passkey-row button.danger");
     const dialog = root.querySelector(".delete-passkey-dialog");
     deleteButton.click();

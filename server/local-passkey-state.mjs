@@ -55,6 +55,10 @@ export function createLocalPasskeyState({ directory, now = Date.now } = {}) {
       if (!currentSession(token)) return "expired";
       return store.add(accountId, passkey) ? "saved" : "duplicate";
     },
+    renamePasskey(token, credentialId, name) {
+      if (!currentSession(token)) return "expired";
+      return store.rename(accountId, credentialId, name) ? "renamed" : "missing";
+    },
     removePasskey(token, credentialId) {
       if (!currentSession(token)) return "expired";
       return store.remove(accountId, credentialId) ? "removed" : "missing";

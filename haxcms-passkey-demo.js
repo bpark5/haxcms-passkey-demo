@@ -17,6 +17,7 @@ import { haxUiStyles } from "./lib/hax-ui-styles.js";
 const icons = {
   key: new URL("./icons/key.svg", import.meta.url).href,
   login: new URL("./icons/login.svg", import.meta.url).href,
+  edit: new URL("./icons/edit.svg", import.meta.url).href,
   delete: new URL("./icons/delete.svg", import.meta.url).href,
   visibility: new URL("./icons/visibility.svg", import.meta.url).href,
   visibilityOff: new URL("./icons/visibility-off.svg", import.meta.url).href,
@@ -48,6 +49,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       _password: { state: true },
       _notice: { state: true },
       _error: { state: true },
+      _renameError: { state: true },
     };
   }
 
@@ -96,6 +98,11 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       signOut: "Sign out",
       passkeyPrompt: "Follow the prompt from your browser or device.",
       passkeyAdded: "Passkey added to this account.",
+      renamePasskey: "Rename passkey",
+      passkeyName: "Passkey name",
+      passkeyNameRequired: "Enter a passkey name.",
+      passkeyRenamed: "Passkey renamed.",
+      save: "Save",
       deletePasskey: "Delete passkey",
       deletePasskeyConfirm: "This passkey will no longer sign in to this account.",
       passkeyDeleted: "Passkey deleted from this account.",
@@ -178,7 +185,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
               @value-changed=${this._updatePassword}></simple-fields-field>
             <button type="button" class="show-password" ?disabled=${disabled}
               aria-label=${this._showPassword ? this.t.hidePassword : this.t.showPassword}
-              aria-pressed=${String(this._showPassword)} @click=${this._togglePassword}>
+              aria-pressed=${this._showPassword ? "true" : "false"} @click=${this._togglePassword}>
               <simple-icon-lite src=${this._showPassword ? icons.visibility : icons.visibilityOff}
                 aria-hidden="true"></simple-icon-lite>
             </button>
@@ -235,14 +242,21 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
             <li>
               <div class="passkey-row">
                 <div>
-                  <strong>${this.t.passkey}</strong>
+                  <strong>${passkey.name || this.t.passkey}</strong>
                   <time datetime=${passkey.createdAt}>${new Date(passkey.createdAt).toLocaleDateString()}</time>
                 </div>
-                <button class="hax-ui-icon-btn danger" type="button" ?disabled=${this._busy}
-                  aria-label=${this.t.deletePasskey} title=${this.t.deletePasskey}
-                  data-credential-id=${passkey.credentialId} @click=${this._confirmPasskeyDeletion}>
-                  <simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>
-                </button>
+                <div class="passkey-actions">
+                  <button class="hax-ui-icon-btn rename-passkey" type="button" ?disabled=${this._busy}
+                    aria-label=${this.t.renamePasskey} title=${this.t.renamePasskey}
+                    @click=${event => this._openPasskeyRename(event, passkey)}>
+                    <simple-icon-lite src=${icons.edit} aria-hidden="true"></simple-icon-lite>
+                  </button>
+                  <button class="hax-ui-icon-btn danger" type="button" ?disabled=${this._busy}
+                    aria-label=${this.t.deletePasskey} title=${this.t.deletePasskey}
+                    data-credential-id=${passkey.credentialId} @click=${this._confirmPasskeyDeletion}>
+                    <simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>
+                  </button>
+                </div>
               </div>
               <details>
                 <summary>${this.t.credentialId}</summary>
@@ -259,10 +273,24 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
           ${this.t.signOut}
         </button>
       </div>
-      <dialog class="delete-passkey-dialog" aria-labelledby="delete-passkey-title" aria-describedby="delete-passkey-detail">
+      <dialog class="passkey-dialog rename-passkey-dialog" aria-labelledby="rename-passkey-title">
+        <h2 id="rename-passkey-title">${this.t.renamePasskey}</h2>
+        <form @submit=${this._savePasskeyName} @keydown=${this._submitOnEnter}>
+          <div class="field">
+            <simple-fields-field id="passkey-name" label=${this.t.passkeyName}
+              .maxlength=${80} autocomplete="off"></simple-fields-field>
+          </div>
+          ${this._renameError ? html`<p class="error-message" role="alert">${this._renameError}</p>` : ""}
+          <div class="passkey-dialog-actions">
+            <button class="hax-ui-btn" type="button" @click=${this._cancelPasskeyRename}>${this.t.cancel}</button>
+            <button class="hax-ui-btn" type="submit">${this.t.save}</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog class="passkey-dialog delete-passkey-dialog" aria-labelledby="delete-passkey-title" aria-describedby="delete-passkey-detail">
         <h2 id="delete-passkey-title">${this.t.deletePasskey}</h2>
         <p id="delete-passkey-detail">${this.t.deletePasskeyConfirm}</p>
-        <form class="delete-passkey-actions" method="dialog">
+        <form class="passkey-dialog-actions" method="dialog">
           <button class="hax-ui-btn" type="submit" autofocus>${this.t.cancel}</button>
           <button class="hax-ui-btn danger" type="button" @click=${this._removePasskey}>
             <simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>
@@ -430,6 +458,51 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     if (this._busy) return;
     this._deletePasskeyButton = event.currentTarget;
     this.renderRoot.querySelector(".delete-passkey-dialog").showModal();
+  }
+
+  _openPasskeyRename(event, passkey) {
+    this._renameError = "";
+    this._renamePasskeyButton = event.currentTarget;
+    this._renameCredentialId = passkey.credentialId;
+    const field = this.renderRoot.querySelector("#passkey-name");
+    field.value = passkey.name || "";
+    this.renderRoot.querySelector(".rename-passkey-dialog").showModal();
+    field.focus();
+  }
+
+  async _savePasskeyName(event) {
+    event.preventDefault();
+    if (this._busy || !this._account) return;
+    const field = this.renderRoot.querySelector("#passkey-name");
+    const name = (field.value || "").trim();
+    if (!name) {
+      this._renameError = this.t.passkeyNameRequired;
+      field.focus();
+      return;
+    }
+
+    const button = this._renamePasskeyButton;
+    this.renderRoot.querySelector(".rename-passkey-dialog").close();
+    this._busy = true;
+    this._error = "";
+    this._notice = "";
+    try {
+      const { account } = await this._request("/passkeys", "PATCH", { credentialId: this._renameCredentialId, name });
+      this._account = account;
+      this._notice = this.t.passkeyRenamed;
+    } catch (error) {
+      if (error.status === 401) this._handleExpiredSession();
+      else this._error = error.message;
+    } finally {
+      this._busy = false;
+    }
+    await this.updateComplete;
+    const target = this._account ? button : this.renderRoot.querySelector("#username");
+    target.focus();
+  }
+
+  _cancelPasskeyRename(event) {
+    event.currentTarget.closest("dialog").close();
   }
 
   async _removePasskey() {

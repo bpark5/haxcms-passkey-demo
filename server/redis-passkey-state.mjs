@@ -9,15 +9,28 @@ const saveCredentialWithSession = `
   if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
   return redis.call('HSETNX', KEYS[2], ARGV[1], ARGV[2])
 `;
+const renameCredentialWithSession = `
+  if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+  local stored = redis.call('HGET', KEYS[2], ARGV[1])
+  if not stored then return 0 end
+  local credential = cjson.decode(stored)
+  credential.name = ARGV[2]
+  redis.call('HSET', KEYS[2], ARGV[1], cjson.encode(credential))
+  return 1
+`;
 const removeCredentialWithSession = `
   if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
   return redis.call('HDEL', KEYS[2], ARGV[1])
 `;
 const updateCredentialCounter = `
-  local current = redis.call('HGET', KEYS[1], ARGV[1])
-  if not current or cjson.decode(current).counter ~= tonumber(ARGV[2]) then return 0 end
-  if tonumber(ARGV[2]) ~= tonumber(ARGV[3]) then
-    redis.call('HSET', KEYS[1], ARGV[1], ARGV[4])
+  local stored = redis.call('HGET', KEYS[1], ARGV[1])
+  if not stored then return 0 end
+  local credential = cjson.decode(stored)
+  if credential.counter ~= tonumber(ARGV[2]) then return 0 end
+  local nextCounter = tonumber(ARGV[3])
+  if credential.counter ~= nextCounter then
+    credential.counter = nextCounter
+    redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(credential))
   end
   return 1
 `;
@@ -57,7 +70,13 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
       const [userHandle, values] = await Promise.all([
         getUserHandle(), redis("HVALS", credentialsKey),
       ]);
-      return { userHandle, passkeys: values.map(value => JSON.parse(value)) };
+      const passkeys = values.map(value => {
+        const credential = JSON.parse(value);
+        // Redis Lua's JSON encoder represents an empty transports array as an object.
+        if (!Array.isArray(credential.transports)) credential.transports = [];
+        return credential;
+      });
+      return { userHandle, passkeys };
     },
     saveSignInChallenge: (id, challenge, lifetime) =>
       redis("SET", signInKey(id), JSON.stringify(challenge), "PX", lifetime),
@@ -67,7 +86,7 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
     },
     async updateCounter(credential, counter) {
       const updated = await redis("EVAL", updateCredentialCounter, 1, credentialsKey,
-        credential.credentialId, credential.counter, counter, JSON.stringify({ ...credential, counter }));
+        credential.credentialId, credential.counter, counter);
       return updated === 1;
     },
     hasSession: async id => !!id && (await redis("EXISTS", sessionKey(id))) === 1,
@@ -88,6 +107,12 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
         passkey.credentialId, JSON.stringify(passkey));
       if (saved === -1) return "expired";
       return saved === 1 ? "saved" : "duplicate";
+    },
+    async renamePasskey(id, credentialId, name) {
+      const renamed = await redis("EVAL", renameCredentialWithSession, 2,
+        sessionKey(id), credentialsKey, credentialId, name);
+      if (renamed === -1) return "expired";
+      return renamed === 1 ? "renamed" : "missing";
     },
     async removePasskey(id, credentialId) {
       const removed = await redis("EVAL", removeCredentialWithSession, 2,

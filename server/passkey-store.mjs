@@ -69,6 +69,13 @@ export function openPasskeyStore(directory, accountId) {
       writePasskeys(id, [...accounts[id].passkeys, passkey]);
       return true;
     },
+    rename(id, credentialId, name) {
+      const { passkeys } = accounts[id];
+      const index = passkeys.findIndex(item => item.credentialId === credentialId);
+      if (index === -1) return false;
+      writePasskeys(id, passkeys.with(index, { ...passkeys[index], name }));
+      return true;
+    },
     remove(id, credentialId) {
       const { passkeys } = accounts[id];
       const remaining = passkeys.filter(item => item.credentialId !== credentialId);

@@ -16,7 +16,7 @@ const routes = {
   "/passkey-sign-in/options": ["POST"],
   "/passkey-sign-in": ["POST"],
   "/passkeys/options": ["POST"],
-  "/passkeys": ["POST", "DELETE"],
+  "/passkeys": ["POST", "PATCH", "DELETE"],
 };
 
 function readToken(context, name, options) {
@@ -65,7 +65,7 @@ export function createPasskeyApi({
     const { passkeys } = await state.account();
     return {
       username,
-      passkeys: passkeys.map(({ credentialId, createdAt }) => ({ credentialId, createdAt })),
+      passkeys: passkeys.map(({ credentialId, createdAt, name }) => ({ credentialId, createdAt, name })),
     };
   }
 
@@ -206,6 +206,21 @@ export function createPasskeyApi({
       }
 
       if (!await state.hasSession(token)) throw requestError(401, "Your session expired. Sign in again.");
+      if (context.method === "PATCH") {
+        const { credentialId, name } = await readJSON(context);
+        const trimmedName = typeof name === "string" ? name.trim() : "";
+        if (typeof credentialId !== "string" || !credentialId) {
+          throw requestError(400, "Send the credential ID of the passkey to rename.");
+        }
+        if (!trimmedName || trimmedName.length > 80) {
+          throw requestError(400, "Enter a passkey name between 1 and 80 characters.");
+        }
+        const renamed = await state.renamePasskey(token, credentialId, trimmedName);
+        if (renamed === "expired") throw requestError(401, "Your session ended. Sign in again.");
+        if (renamed === "missing") throw requestError(404, "This passkey isn't enrolled for this account.");
+        context.body = { account: await accountSummary() };
+        return;
+      }
       if (context.method === "DELETE") {
         const { credentialId } = await readJSON(context);
         if (typeof credentialId !== "string" || !credentialId) {
