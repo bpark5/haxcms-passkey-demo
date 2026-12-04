@@ -96,7 +96,7 @@ function assertion(options, credentialId, userHandle, privateKey, originUrl = or
   };
 }
 
-test("only admin can sign in and enroll a durable passkey with a single-use session challenge", async () => {
+test("the built-in admin can enroll a durable passkey with a single-use session challenge", async () => {
   const directory = await mkdtemp(join(tmpdir(), "haxcms-passkeys-"));
   const filename = join(directory, "accounts.json");
   const previousAccount = {
@@ -277,7 +277,8 @@ function redisDouble() {
           result = Number(strings.has(session));
           if (result) strings.set(target, value);
         } else if (key.includes("HDEL")) {
-          result = strings.has(session) ? Number(hashes.get(target).delete(field)) : -1;
+          const hash = hashes.get(target);
+          result = strings.has(session) ? Number(!!hash && hash.delete(field)) : -1;
         } else if (key.includes("HGET")) {
           const hash = hashes.get(target);
           if (!strings.has(session)) {
@@ -412,4 +413,108 @@ test("Vercel accepts the production domain and persists sessions and enrollments
   assert.equal(deletion.status, 200);
   const reloaded = await request(coldStart(), loginPath, { cookie: activeCookie });
   assert.deepEqual((await reloaded.json()).account.passkeys, []);
+});
+
+async function verifySelfServiceAccounts(start, originUrl) {
+  let request = start();
+  const chris = { username: "Chris", password: "c123" };
+  const robin = { username: "robin", password: "robin-demo-password" };
+  const signup = body => request("/signup", { method: "POST", body });
+  const enroll = async (cookie, keys) => {
+    const options = await request("/passkeys/options", { method: "POST", cookie });
+    assert.equal(options.status, 200);
+    const response = registrationResponse(options.body, originUrl, keys);
+    const verified = await request("/passkeys", { method: "POST", cookie, body: response });
+    assert.equal(verified.status, 201);
+    return { options: options.body, id: response.id };
+  };
+  const signInOptions = username => request("/passkey-sign-in/options", { method: "POST", body: { username } });
+  assert.equal((await signup({ ...chris, username: "../chris" })).status, 400);
+  assert.equal((await signup({ ...chris, password: "" })).status, 400);
+  assert.equal((await signup({ ...chris, password: "x".repeat(129) })).status, 400);
+  assert.equal((await signup({ ...chris, username: "ADMIN" })).status, 409);
+  const results = await Promise.all([signup(chris), signup({ ...chris, username: "chris" })]);
+  assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+  const chrisAccount = results.find(result => result.status === 201);
+  assert.deepEqual(chrisAccount.body.account, { username: "chris", passkeys: [] });
+  const robinAccount = await signup(robin);
+  assert.equal(robinAccount.status, 201);
+  assert.equal((await signInOptions("robin")).status, 404);
+
+  const chrisKeys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const first = await enroll(chrisAccount.cookie, chrisKeys);
+  const second = await enroll(robinAccount.cookie, generateKeyPairSync("ec", { namedCurve: "P-256" }));
+  assert.equal(first.options.user.name, "chris");
+  assert.equal(second.options.user.name, "robin");
+  assert.notEqual(first.options.user.id, second.options.user.id);
+  for (const method of ["PATCH", "DELETE"]) {
+    assert.equal((await request("/passkeys", {
+      method, cookie: robinAccount.cookie, body: { credentialId: first.id, name: "Wrong owner" },
+    })).status, 404);
+  }
+
+  request = start();
+  const wrongPassword = await request("/session", {
+    method: "POST", body: { username: "chris", password: robin.password },
+  });
+  assert.equal(wrongPassword.status, 401);
+  const returnedRobin = await request("/session", { method: "POST", body: robin });
+  assert.deepEqual(returnedRobin.body.account.passkeys.map(item => item.credentialId), [second.id]);
+  const returnedChris = await request("/session", { method: "POST", body: chris });
+  assert.deepEqual(returnedChris.body.account.passkeys.map(item => item.credentialId), [first.id]);
+  const robinAttempt = await signInOptions("robin");
+  assert.deepEqual(robinAttempt.body.allowCredentials.map(item => item.id), [second.id]);
+  const wrongProof = assertion(robinAttempt.body, first.id, first.options.user.id, chrisKeys.privateKey, originUrl);
+  assert.equal((await request("/passkey-sign-in", { method: "POST", attempt: robinAttempt.attempt, body: wrongProof })).status, 401);
+
+  const chrisAttempt = await signInOptions("Chris");
+  assert.deepEqual(chrisAttempt.body.allowCredentials.map(item => item.id), [first.id]);
+  const proof = assertion(chrisAttempt.body, first.id, first.options.user.id, chrisKeys.privateKey, originUrl);
+  const signedIn = await request("/passkey-sign-in", {
+    method: "POST", cookie: returnedRobin.cookie, attempt: chrisAttempt.attempt, body: proof,
+  });
+  assert.equal(signedIn.status, 200);
+  assert.equal(signedIn.body.account.username, "chris");
+  assert.deepEqual(signedIn.body.account.passkeys.map(item => item.credentialId), [first.id]);
+  assert.deepEqual((await request("/session", { cookie: returnedRobin.cookie })).body, { account: null });
+}
+
+test("local self-service accounts isolate credentials across a restart", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "haxcms-signup-"));
+  try {
+    await verifySelfServiceAccounts(() => {
+      const api = createPasskeyApi({ directory, pathPrefix: "/local-demo-api" });
+      return (path, options) => call(api, "/local-demo-api" + path, options);
+    }, origin);
+    const data = await readFile(join(directory, "accounts.json"), "utf8");
+    assert.doesNotMatch(data, /"c123"|"robin-demo-password"/);
+    assert.ok(JSON.parse(data).accounts["user:chris"].password.hash);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("hosted self-service accounts isolate credentials across function instances", async () => {
+  const hostedOrigin = "https://passkeys.example.com";
+  const redis = redisDouble();
+  const env = {
+    PASSKEY_ORIGIN: hostedOrigin,
+    UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+    UPSTASH_REDIS_REST_TOKEN: "test-token",
+  };
+  await verifySelfServiceAccounts(() => {
+    const handler = createVercelPasskeyHandler(env, redis);
+    return async (path, { method = "GET", cookie, attempt, body } = {}) => {
+      const cookies = [cookie && "haxcms_passkey_session=" + cookie, attempt && "haxcms_passkey_sign_in=" + attempt];
+      const response = await handler(new Request(hostedOrigin + (path === "/signup" ? "/api/passkeys?route=signup" : "/demo-api" + path), {
+        method,
+        headers: { Origin: hostedOrigin, Cookie: cookies.filter(Boolean).join("; "), "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      }));
+      const issued = name => response.headers.getSetCookie().find(value => value.startsWith(name + "="))
+        ?.split(";")[0].slice(name.length + 1);
+      return { status: response.status, body: await response.json(),
+        cookie: issued("haxcms_passkey_session"), attempt: issued("haxcms_passkey_sign_in") };
+    };
+  }, hostedOrigin);
 });

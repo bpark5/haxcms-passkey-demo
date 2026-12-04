@@ -2,7 +2,7 @@ import { apiPath, createPasskeyApi } from "./passkey-api.mjs";
 import { createRedisPasskeyState } from "./redis-passkey-state.mjs";
 
 const routes = {
-  session: "/session", options: "/passkeys/options", register: "/passkeys",
+  session: "/session", signup: "/signup", options: "/passkeys/options", register: "/passkeys",
   "sign-in-options": "/passkey-sign-in/options", "sign-in": "/passkey-sign-in",
 };
 
@@ -51,7 +51,8 @@ export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
     if (!handlers.has(url.origin)) {
       handlers.set(url.origin, createPasskeyApi({
         allowedOrigin: origin => origin === url.origin,
-        state: createRedisPasskeyState({ url: redisURL, token: redisToken, rpID: url.hostname, fetchImpl }),
+        createState: accountId =>
+          createRedisPasskeyState({ url: redisURL, token: redisToken, rpID: url.hostname, accountId, fetchImpl }),
       }));
     }
     const cookie = request.headers.get("cookie") || "";

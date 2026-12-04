@@ -35,9 +35,10 @@ const updateCredentialCounter = `
   return 1
 `;
 
-/** One durable account per relying party. Session and challenge keys expire independently. */
-export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalThis.fetch }) {
-  const prefix = `haxcms-passkey:v1:${rpID}:demo-admin`;
+/** Scope credentials, sessions, and challenges to an account on this relying party. */
+export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl = globalThis.fetch }) {
+  const prefix = `haxcms-passkey:v1:${rpID}:${accountId}`;
+  const passwordKey = prefix + ":password";
   const userHandleKey = prefix + ":user-handle";
   const credentialsKey = prefix + ":passkeys";
   const sessionKey = id => prefix + ":session:" + id;
@@ -66,6 +67,13 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
   }
 
   return {
+    async password() {
+      const stored = await redis("GET", passwordKey);
+      return stored ? JSON.parse(stored) : undefined;
+    },
+    async createAccount(password) {
+      return (await redis("SET", passwordKey, JSON.stringify(password), "NX")) === "OK";
+    },
     async account() {
       const [userHandle, values] = await Promise.all([
         getUserHandle(), redis("HVALS", credentialsKey),
@@ -90,7 +98,7 @@ export function createRedisPasskeyState({ url, token, rpID, fetchImpl = globalTh
       return updated === 1;
     },
     hasSession: async id => !!id && (await redis("EXISTS", sessionKey(id))) === 1,
-    createSession: (id, lifetime) => redis("SET", sessionKey(id), "admin", "PX", lifetime),
+    createSession: (id, lifetime) => redis("SET", sessionKey(id), accountId, "PX", lifetime),
     async deleteSession(id) {
       if (id) await redis("DEL", sessionKey(id), challengeKey(id));
     },

@@ -48,6 +48,16 @@ export function openPasskeyStore(directory, accountId) {
   }
 
   return {
+    createAccount(id, password) {
+      if (Object.hasOwn(accounts, id)) return false;
+      const updated = {
+        ...accounts,
+        [id]: { userHandle: randomBytes(32).toString("base64url"), passkeys: [], password },
+      };
+      write(updated);
+      accounts = updated;
+      return true;
+    },
     account(id) {
       return accounts[id];
     },

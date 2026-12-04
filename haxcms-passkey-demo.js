@@ -8,6 +8,7 @@ import { HaxUiAdminControls } from "@haxtheweb/d-d-d/lib/HaxUiAdminControls.js";
 import { HaxUiAdminTokens } from "@haxtheweb/d-d-d/lib/HaxUiAdminTokens.js";
 import { I18NMixin } from "@haxtheweb/i18n-manager/lib/I18NMixin.js";
 import "@haxtheweb/rpg-character/rpg-character.js";
+import { loadAvatarCode } from "@haxtheweb/rpg-character/lib/rpg-character-avatar.js";
 import "@haxtheweb/simple-fields/lib/simple-fields-field.js";
 import "@haxtheweb/simple-icon/lib/simple-icon-lite.js";
 import { browserSupportsWebAuthn, startAuthentication, startRegistration } from "@simplewebauthn/browser";
@@ -42,7 +43,9 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       _ready: { state: true },
       _busy: { state: true },
       _supported: { state: true },
+      _hasPasskey: { state: true },
       _passwordStep: { state: true },
+      _signup: { state: true },
       _offerPasskey: { state: true },
       _showPassword: { state: true },
       _username: { state: true },
@@ -68,6 +71,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._password = "";
     this._showPassword = false;
     this._passwordStep = false;
+    this._hasPasskey = false;
+    this._signup = false;
     this._offerPasskey = false;
     this.t = {
       ...this.t,
@@ -84,6 +89,10 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       hidePassword: "Hide password",
       login: "Login",
       signingIn: "Signing in…",
+      createAccount: "Create account",
+      creatingAccount: "Creating account…",
+      backToLogin: "Back to login",
+      signupHint: "Choose a username and password.",
       passkeyLogin: "Sign in with a passkey",
       passkeyLoginSuccess: "You signed in with your passkey.",
       accountTitle: "Account security",
@@ -138,18 +147,20 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
 
   render() {
     const account = this._account;
+    const avatarName = account ? account.username : this._username;
     return html`
       <div class="overlay">
         <main class="authentication-prompt" aria-labelledby="authentication-title">
           <header class="titlebar">
             <h1 id="authentication-title" tabindex="-1">
               <simple-icon-lite src=${icons.key} aria-hidden="true"></simple-icon-lite>
-              ${account ? (this._offerPasskey ? this.t.addPasskeyTitle : this.t.accountTitle) : this.title || this.t.loginTitle}
+              ${account ? (this._offerPasskey ? this.t.addPasskeyTitle : this.t.accountTitle)
+                : this._signup ? this.t.createAccount : this.title || this.t.loginTitle}
             </h1>
           </header>
           <div class=${!account && this._passwordStep ? "prompt-content password-step" : "prompt-content"}>
-            <rpg-character seed=${account ? account.username : this._passwordStep ? this._username : "admin"}
-              height="95" width="75" aria-hidden="true"></rpg-character>
+            <rpg-character seed=${avatarName} code=${loadAvatarCode(avatarName)}
+              height="110" width="88" aria-hidden="true"></rpg-character>
             <p class="welcome">${this._renderWelcome(account)}</p>
             ${this._error ? html`<p class="error-message" role="alert">${this._error}</p>` : ""}
             ${account ? (this._offerPasskey ? this._renderEnrollmentOffer() : this._renderAccount(account)) : this._renderLogin()}
@@ -162,6 +173,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
 
   _renderWelcome(account) {
     if (account) return html`${this.t.signedIn} <strong>${account.username}</strong>.`;
+    if (this._signup) return this.t.signupHint;
     if (!this._passwordStep) return this.t.enterUsername;
     return html`
       ${this.t.welcomeBack.replace("{username}", () => this._username)}
@@ -174,12 +186,19 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
   _renderLogin() {
     const disabled = this._busy || !this._ready;
     const passwordStep = this._passwordStep;
+    const signup = this._signup;
     return html`
-      <form @submit=${passwordStep ? this._signIn : this._continueToPassword} @keydown=${this._submitOnEnter}>
-        ${passwordStep ? html`
+      <form @submit=${passwordStep || signup ? this._signIn : this._continueToPassword} @keydown=${this._submitOnEnter}>
+        ${!passwordStep ? html`<div class="field">
+          <simple-fields-field id="username" label=${this.t.username}
+            placeholder=${this.t.usernamePlaceholder} autocomplete="username"
+            .value=${this._username} ?disabled=${disabled}
+            @value-changed=${this._updateUsername}></simple-fields-field>
+        </div>` : ""}
+        ${passwordStep || signup ? html`
           <div class="field password-input">
             <simple-fields-field id="password" label=${this.t.password}
-              placeholder=${this.t.passwordPlaceholder} autocomplete="current-password"
+              placeholder=${this.t.passwordPlaceholder} autocomplete=${signup ? "new-password" : "current-password"}
               type=${this._showPassword ? "text" : "password"}
               .value=${this._password} ?disabled=${disabled}
               @value-changed=${this._updatePassword}></simple-fields-field>
@@ -190,21 +209,21 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
                 aria-hidden="true"></simple-icon-lite>
             </button>
           </div>
-        ` : html`<div class="field">
-          <simple-fields-field id="username" label=${this.t.username}
-            placeholder=${this.t.usernamePlaceholder} autocomplete="username"
-            .value=${this._username} ?disabled=${disabled}
-            @value-changed=${this._updateUsername}></simple-fields-field>
-        </div>`}
+        ` : ""}
         <button class="continue-button" type="submit"
-          ?disabled=${disabled || !(passwordStep ? this._password : this._username.trim())}>
-          ${passwordStep ? html`
+          ?disabled=${disabled || (!passwordStep && !this._username.trim()) || ((passwordStep || signup) && !this._password)}>
+          ${signup ? (this._busy ? this.t.creatingAccount : this.t.createAccount) : passwordStep ? html`
             <simple-icon-lite src=${icons.login} aria-hidden="true"></simple-icon-lite>
             ${this._busy ? this.t.signingIn : this.t.login}
           ` : html`<span aria-hidden="true">→</span> ${this.t.next}`}
         </button>
       </form>
-      ${passwordStep && this._supported ? html`
+      ${!passwordStep ? html`
+        <button class="text-button signup-link" type="button" ?disabled=${disabled} @click=${this._toggleSignup}>
+          ${signup ? this.t.backToLogin : this.t.createAccount}
+        </button>
+      ` : ""}
+      ${passwordStep && this._hasPasskey ? html`
         <button class="text-button passkey-login" type="button" ?disabled=${disabled} @click=${this._signInWithPasskey}>
           ${this.t.passkeyLogin}
         </button>
@@ -312,9 +331,10 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._username = username;
     this._notice = "";
     this._error = "";
-    this._passwordStep = true;
+    if (this._supported) await this._tryPasskeySignIn(true);
+    if (!this._account) this._passwordStep = true;
     await this.updateComplete;
-    this.renderRoot.querySelector("#password").focus();
+    this.renderRoot.querySelector(this._account ? "h1" : "#password").focus();
   }
 
   _resetLogin() {
@@ -322,6 +342,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._password = "";
     this._showPassword = false;
     this._passwordStep = false;
+    this._hasPasskey = false;
+    this._signup = false;
     this._offerPasskey = false;
   }
 
@@ -333,6 +355,16 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
 
   async _changeUsername() {
     this._resetLogin();
+    this._error = "";
+    this._notice = "";
+    await this.updateComplete;
+    this.renderRoot.querySelector("#username").focus();
+  }
+
+  async _toggleSignup() {
+    this._signup = !this._signup;
+    this._password = "";
+    this._showPassword = false;
     this._error = "";
     this._notice = "";
     await this.updateComplete;
@@ -386,11 +418,12 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._error = "";
     this._notice = "";
     try {
-      const { account } = await this._request("/session", "POST", {
+      const { account } = await this._request(this._signup ? "/signup" : "/session", "POST", {
         username: this._username.trim(),
         password: this._password,
       });
       this._account = account;
+      this._signup = false;
       this._offerPasskey = this._supported && !account.passkeys.length;
       this._showPassword = false;
     } catch (error) {
@@ -404,12 +437,22 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
   }
 
   async _signInWithPasskey() {
-    if (this._busy || !this._ready || !this._supported || !this._passwordStep || !this._username) return;
+    if (this._busy || !this._ready || !this._hasPasskey || !this._passwordStep) return;
+    await this._tryPasskeySignIn(false);
+    await this.updateComplete;
+    const selector = this._account ? "h1" : this._hasPasskey ? ".passkey-login" : "#password";
+    this.renderRoot.querySelector(selector).focus();
+  }
+
+  async _tryPasskeySignIn(automatic) {
     this._busy = true;
     this._error = "";
-    this._notice = this.t.passkeyPrompt;
+    this._notice = "";
+    let optionsJSON;
     try {
-      const optionsJSON = await this._request("/passkey-sign-in/options", "POST", { username: this._username });
+      optionsJSON = await this._request("/passkey-sign-in/options", "POST", { username: this._username });
+      this._hasPasskey = true;
+      this._notice = this.t.passkeyPrompt;
       const response = await startAuthentication({ optionsJSON });
       const { account } = await this._request("/passkey-sign-in", "POST", response);
       this._account = account;
@@ -418,12 +461,16 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       this._notice = this.t.passkeyLoginSuccess;
     } catch (error) {
       this._notice = "";
-      this._error = error.name === "NotAllowedError" ? this.t.passkeyCancelled : error.message;
+      if (!optionsJSON && (error.status === 401 || error.status === 404)) {
+        this._hasPasskey = false;
+        if (automatic) return;
+      }
+      const cancelled = error.name === "NotAllowedError" ||
+        (error.cause && error.cause.name === "NotAllowedError");
+      this._error = cancelled ? this.t.passkeyCancelled : error.message;
     } finally {
       this._busy = false;
     }
-    await this.updateComplete;
-    this.renderRoot.querySelector(this._account ? "h1" : ".passkey-login").focus();
   }
 
   async _addPasskey() {
