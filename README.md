@@ -2,6 +2,13 @@
 
 A Lit web component for password sign-in, passkey enrollment, and passkey sign-in. The login card uses the HAXCMS settings panel's design tokens, icons, and avatar.
 
+## Try the live demo
+
+1. Open the [HAXCMS Passkey Demo on Vercel](https://haxcms-passkey-demo.vercel.app) and choose **Create account**.
+2. Choose a username and password, then select **Add a passkey** and complete your browser's prompt. The saved passkey appears under **Account security**.
+3. Sign out, enter the same username, and choose **Next**. Complete the automatic passkey prompt to sign back in.
+4. To see account separation, sign out and create a second account. Choose **Not now** at the enrollment prompt to see its empty passkey list.
+
 ## Run locally
 
 Use Node.js 22 or later and a browser with WebAuthn support.
