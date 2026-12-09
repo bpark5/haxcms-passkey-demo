@@ -11,6 +11,9 @@ describe("HaxcmsPasskeyDemo test", () => {
   let signInOptions;
   let savedPasskeys;
   let deletedPasskeys;
+  let enrollmentProofs;
+  let verificationAttempts;
+  let signOuts;
 
   function fill(name, value) {
     const field = element.shadowRoot.querySelector(`#${name}`);
@@ -40,45 +43,71 @@ describe("HaxcmsPasskeyDemo test", () => {
     signInOptions = null;
     savedPasskeys = [];
     deletedPasskeys = [];
+    enrollmentProofs = [];
+    verificationAttempts = [];
+    signOuts = [];
     fetch = globalThis.fetch;
     globalThis.fetch = (url, options) => {
       if (url === "/local-demo-api/passkey-sign-in/options") {
         passkeyAccounts.push(JSON.parse(options.body).username);
-        if (signInOptions) return Promise.resolve(Response.json(signInOptions));
-        return Promise.resolve(Response.json({ message: "No passkey is enrolled." }, { status: 404 }));
+        return Promise.resolve(Response.json(signInOptions || { challenge: "dGVzdA", rpId: "localhost" }));
       }
       if (url === "/local-demo-api/passkey-sign-in") {
-        expect(JSON.parse(options.body).id).to.equal("YWRtaW4");
-        return Promise.resolve(Response.json({ account: { username: "admin", passkeys: savedPasskeys } }));
+        expect(JSON.parse(options.body).id).to.equal("Y2FzZXk");
+        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
       }
       if (url === "/local-demo-api/signup") {
         const { username, password } = JSON.parse(options.body);
-        if (username === "admin") {
+        if (username === "casey") {
           return Promise.resolve(Response.json({ message: "That username is already taken." }, { status: 409 }));
         }
         expect(options.method).to.equal("POST");
         expect(password).to.equal("sample-password");
         return Promise.resolve(Response.json({ account: { username, passkeys: [] } }, { status: 201 }));
       }
+      if (url === "/local-demo-api/passkeys/verification/options") {
+        verificationAttempts.push(JSON.parse(options.body));
+        return Promise.resolve(Response.json({
+          challenge: "dGVzdA", rpId: "localhost", allowCredentials: [{ id: savedPasskeys[0].credentialId }],
+        }));
+      }
+      if (url === "/local-demo-api/passkeys/options") {
+        enrollmentProofs.push(JSON.parse(options.body));
+        return Promise.resolve(Response.json({
+          challenge: "dGVzdA", rp: { id: "localhost", name: "Test" },
+          user: { id: "Y2FzZXk", name: "casey", displayName: "casey" },
+          pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+        }));
+      }
+      if (url === "/local-demo-api/passkeys" && options.method === "POST") {
+        const response = JSON.parse(options.body);
+        savedPasskeys.push({ credentialId: response.id, createdAt: "2026-12-01T00:00:00.000Z" });
+        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+      }
       if (url === "/local-demo-api/passkeys" && options.method === "DELETE") {
-        const { credentialId } = JSON.parse(options.body);
+        const { credentialId, password } = JSON.parse(options.body);
+        expect(password).to.equal("casey-example-password");
         deletedPasskeys.push(credentialId);
         savedPasskeys = savedPasskeys.filter(item => item.credentialId !== credentialId);
-        return Promise.resolve(Response.json({ account: { username: "admin", passkeys: savedPasskeys } }));
+        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
       }
       if (url === "/local-demo-api/passkeys" && options.method === "PATCH") {
         const { credentialId, name } = JSON.parse(options.body);
         savedPasskeys = savedPasskeys.map(item => item.credentialId === credentialId ? { ...item, name } : item);
-        return Promise.resolve(Response.json({ account: { username: "admin", passkeys: savedPasskeys } }));
+        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+      }
+      if (options.method === "DELETE" && url.startsWith("/local-demo-api/session")) {
+        signOuts.push(url);
+        return Promise.resolve(Response.json({ account: null }));
       }
       if (url !== "/local-demo-api/session") return fetch(url, options);
       if (options.method !== "POST") return Promise.resolve(Response.json({ account: null }));
       const attempt = JSON.parse(options.body);
       loginAttempts.push(attempt);
-      if (attempt.username !== "admin" || attempt.password !== "demo123") {
+      if (attempt.username !== "casey" || attempt.password !== "casey-example-password") {
         return Promise.resolve(Response.json({ message: "Username or password was incorrect." }, { status: 401 }));
       }
-      return Promise.resolve(Response.json({ account: { username: "admin", passkeys: savedPasskeys } }));
+      return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
     };
     element = await fixture(html`<haxcms-passkey-demo></haxcms-passkey-demo>`);
     await waitUntil(() => element._ready);
@@ -122,7 +151,7 @@ describe("HaxcmsPasskeyDemo test", () => {
     expectFullWidthField("username");
     expectFullWidthField("password");
     expect(root.querySelector("#password").getAttribute("autocomplete")).to.equal("new-password");
-    fill("username", "admin");
+    fill("username", "casey");
     fill("password", "sample-password");
     await submit();
     await waitUntil(() => root.querySelector('[role="alert"]'));
@@ -140,12 +169,12 @@ describe("HaxcmsPasskeyDemo test", () => {
     expect(root.querySelector("h1").textContent.trim()).to.equal("Login to HAX");
     expectFullWidthField("username");
     expect(root.querySelector("#password")).to.equal(null);
-    fill("username", "admin");
+    fill("username", "casey");
     await submit();
     await waitUntil(() => root.querySelector("#password"));
     expect(root.querySelector("#username")).to.equal(null);
     expectFullWidthField("password");
-    expect(root.querySelector(".welcome").textContent).to.contain("Welcome back, admin!");
+    expect(root.querySelector(".welcome").textContent).to.contain("Welcome back, casey!");
     expect(loginAttempts).to.be.empty;
 
     fill("password", "wrong");
@@ -154,19 +183,23 @@ describe("HaxcmsPasskeyDemo test", () => {
     expect(root.querySelector(".add-passkey")).to.equal(null);
     expect(root.querySelector("#password")).to.exist;
 
-    fill("password", "demo123");
+    fill("password", "casey-example-password");
     await submit();
     await waitUntil(() => root.querySelector(".add-passkey"));
     expect(root.querySelector("h1").textContent.trim()).to.equal("Add a passkey?");
-    expect(root.querySelector(".welcome strong").textContent).to.equal("admin");
-    expect(loginAttempts[1]).to.deep.equal({ username: "admin", password: "demo123" });
+    expect(root.querySelector(".welcome strong").textContent).to.equal("casey");
+    expect(loginAttempts[1]).to.deep.equal({ username: "casey", password: "casey-example-password" });
     const skip = root.querySelector(".account-actions .text-button");
     expect(skip.textContent.trim()).to.equal("Not now");
     skip.click();
     await waitUntil(() => root.querySelector("h1").textContent.trim() === "Account security");
     expect(root.querySelector(".account-actions .add-passkey")).to.exist;
-    root.querySelector(".text-button").click();
+    const logOut = root.querySelector(".log-out");
+    expect(logOut.textContent.trim()).to.equal("Log out");
+    expect(logOut.querySelector("simple-icon-lite").getAttribute("aria-hidden")).to.equal("true");
+    logOut.click();
     await waitUntil(() => root.querySelector("#username"));
+    expect(signOuts).to.deep.equal(["/local-demo-api/session"]);
     expect(root.querySelector("#username").value).to.equal("");
     expect(root.querySelector("#password")).to.equal(null);
   });
@@ -187,10 +220,10 @@ describe("HaxcmsPasskeyDemo test", () => {
     const root = element.shadowRoot;
     savedPasskeys = [{ credentialId: "test-credential", createdAt: "2026-12-01T00:00:00.000Z" }];
     async function logIn() {
-      fill("username", "admin");
+      fill("username", "casey");
       await submit();
       await waitUntil(() => root.querySelector("#password"));
-      fill("password", "demo123");
+      fill("password", "casey-example-password");
       await submit();
     }
     await logIn();
@@ -215,15 +248,19 @@ describe("HaxcmsPasskeyDemo test", () => {
     renameDialog.querySelector('button[type="button"]').click();
     expect(renameDialog.open).to.equal(false);
     const deleteButton = root.querySelector(".passkey-row button.danger");
-    const dialog = root.querySelector(".delete-passkey-dialog");
     deleteButton.click();
-    expect(dialog.open).to.equal(true);
+    const dialog = root.querySelector(".verification-dialog");
+    await waitUntil(() => dialog.open);
     expect(deletedPasskeys).to.be.empty;
-    dialog.querySelector('button[type="submit"]').click();
+    dialog.querySelector(".cancel-verification").click();
     await waitUntil(() => !dialog.open);
     expect(deletedPasskeys).to.be.empty;
 
     deleteButton.click();
+    await waitUntil(() => dialog.open);
+    expect(dialog.querySelector(".verify-passkey")).to.equal(null);
+    expectFullWidthField("confirmation-password");
+    fill("confirmation-password", "casey-example-password");
     const confirm = dialog.querySelector("button.danger");
     const style = getComputedStyle(confirm);
     expect(style.backgroundRepeat).to.equal("no-repeat");
@@ -234,8 +271,9 @@ describe("HaxcmsPasskeyDemo test", () => {
     expect(root.querySelector(".notice").textContent.trim()).to.equal("Passkey deleted from this account.");
     expect(root.querySelector("h1").textContent.trim()).to.equal("Account security");
 
-    root.querySelector(".account-actions .text-button").click();
+    root.querySelector(".sign-out-everywhere").click();
     await waitUntil(() => root.querySelector("#username"));
+    expect(signOuts).to.deep.equal(["/local-demo-api/session/everywhere"]);
     await logIn();
     await waitUntil(() => root.querySelector("h1").textContent.trim() === "Add a passkey?");
   });
@@ -244,53 +282,57 @@ describe("HaxcmsPasskeyDemo test", () => {
     await expect(element).shadowDom.to.be.accessible();
   });
 
-  it("shows only password sign-in for an account without an enrolled passkey", async () => {
+  it("offers identical sign-in choices after any username without checking for passkeys", async () => {
     const root = element.shadowRoot;
-    expect(root.querySelector(".passkey-login")).to.equal(null);
-    fill("username", "admin");
-    await submit();
-    await waitUntil(() => root.querySelector("#password"));
-    expect(passkeyAccounts).to.deep.equal(["admin"]);
-    expect(root.querySelector('[role="alert"]')).to.equal(null);
-    expect(root.querySelector(".passkey-login")).to.equal(null);
+    for (const username of ["casey", "unknown-user"]) {
+      expect(root.querySelector(".passkey-login")).to.equal(null);
+      fill("username", username);
+      await submit();
+      await waitUntil(() => root.querySelector("#password"));
+      expect(passkeyAccounts).to.deep.equal([]);
+      expect(root.querySelector('[role="alert"]')).to.equal(null);
+      expect(root.querySelector(".passkey-login").disabled).to.equal(false);
+      root.querySelector(".switch-account").click();
+      await waitUntil(() => root.querySelector("#username"));
+    }
   });
 
+  function mockAssertion() {
+    const buffer = new Uint8Array([1]).buffer;
+    return {
+      id: "Y2FzZXk", rawId: new TextEncoder().encode("casey").buffer, type: "public-key",
+      response: { authenticatorData: buffer, clientDataJSON: buffer, signature: buffer },
+      getClientExtensionResults: () => ({}),
+    };
+  }
+
   for (const cancelled of [false, true]) {
-    it(cancelled ? "opens the passkey prompt first and offers password after cancellation"
-      : "opens the passkey prompt first and signs in without a password", async () => {
+    it(cancelled ? "keeps password sign-in available after the user cancels a passkey prompt"
+      : "signs in with a discoverable passkey when the user chooses it", async () => {
       const root = element.shadowRoot;
-      signInOptions = { challenge: "dGVzdA", rpId: "localhost",
-        allowCredentials: [{ type: "public-key", id: "YWRtaW4" }] };
-      savedPasskeys = [{ credentialId: "YWRtaW4", createdAt: "2026-12-01T00:00:00.000Z" }];
+      signInOptions = { challenge: "dGVzdA", rpId: "localhost" };
+      savedPasskeys = [{ credentialId: "Y2FzZXk", createdAt: "2026-12-01T00:00:00.000Z" }];
       const credentials = globalThis.navigator.credentials;
       const originalGet = credentials.get;
       const prompts = [];
       credentials.get = async ({ publicKey }) => {
-        prompts.push({ allowed: [...new Uint8Array(publicKey.allowCredentials[0].id)],
-          hadPassword: !!root.querySelector("#password") });
+        prompts.push(publicKey.allowCredentials);
         if (cancelled) throw new DOMException("Cancelled", "NotAllowedError");
-        const buffer = new Uint8Array([1]).buffer;
-        return {
-          id: "YWRtaW4", rawId: new TextEncoder().encode("admin").buffer, type: "public-key",
-          response: { authenticatorData: buffer, clientDataJSON: buffer, signature: buffer },
-          getClientExtensionResults: () => ({}),
-        };
+        return mockAssertion();
       };
       try {
-        fill("username", "admin");
+        fill("username", "casey");
         await submit();
-        await waitUntil(() => root.querySelector(cancelled ? "#password" : ".passkey-row"));
-        expect(passkeyAccounts).to.deep.equal(["admin"]);
-        expect(prompts).to.deep.equal([{ allowed: [97, 100, 109, 105, 110], hadPassword: false }]);
+        await waitUntil(() => root.querySelector("#password"));
+        expect(prompts).to.be.empty;
+        root.querySelector(".passkey-login").click();
+        await waitUntil(() => root.querySelector(cancelled ? '[role="alert"]' : ".passkey-row"));
+        expect(passkeyAccounts).to.deep.equal(["casey"]);
+        expect(prompts).to.deep.equal([undefined]);
         expect(loginAttempts).to.be.empty;
         if (cancelled) {
           expect(root.querySelector('[role="alert"]').textContent).to.contain("canceled");
-          const retry = root.querySelector(".passkey-login");
-          expect(retry.disabled).to.equal(false);
-          retry.click();
-          await waitUntil(() => prompts.length === 2 && !retry.disabled);
-          expect(passkeyAccounts).to.deep.equal(["admin", "admin"]);
-          fill("password", "demo123");
+          fill("password", "casey-example-password");
           await submit();
           await waitUntil(() => root.querySelector(".passkey-row"));
         } else {
@@ -301,6 +343,65 @@ describe("HaxcmsPasskeyDemo test", () => {
       }
     });
   }
+
+  it("confirms the password for the first passkey and verifies it to enroll a second", async () => {
+    const root = element.shadowRoot;
+    const credentials = globalThis.navigator.credentials;
+    const originalGet = credentials.get;
+    const originalCreate = credentials.create;
+    let cancelled = true;
+    credentials.get = async ({ publicKey }) => {
+      expect(publicKey.allowCredentials).to.have.length(1);
+      if (cancelled) throw new DOMException("Cancelled", "NotAllowedError");
+      return mockAssertion();
+    };
+    credentials.create = async () => {
+      const id = savedPasskeys.length ? "c2Vjb25k" : "Y2FzZXk";
+      const buffer = new Uint8Array([1]).buffer;
+      return {
+        id, rawId: buffer, type: "public-key",
+        response: { clientDataJSON: buffer, attestationObject: buffer },
+        getClientExtensionResults: () => ({}),
+      };
+    };
+    try {
+      fill("username", "casey");
+      await submit();
+      await waitUntil(() => root.querySelector("#password"));
+      fill("password", "casey-example-password");
+      await submit();
+      await waitUntil(() => root.querySelector(".add-passkey"));
+
+      const dialog = root.querySelector(".verification-dialog");
+      root.querySelector(".add-passkey").click();
+      await waitUntil(() => dialog.open);
+      expect(dialog.querySelector(".verify-passkey")).to.equal(null);
+      expect(dialog.querySelector("#confirmation-password").value || "").to.equal("");
+      fill("confirmation-password", "casey-example-password");
+      dialog.querySelector('button[type="submit"]').click();
+      await waitUntil(() => root.querySelectorAll(".passkey-row").length === 1);
+      expect(enrollmentProofs).to.deep.equal([{ password: "casey-example-password" }]);
+
+      root.querySelector(".add-passkey").click();
+      await waitUntil(() => dialog.open);
+      expect(dialog.querySelector("#confirmation-password")).to.equal(null);
+      dialog.querySelector(".verify-passkey").click();
+      await waitUntil(() => root.querySelector('[role="alert"]'));
+      expect(savedPasskeys).to.have.length(1);
+      expect(enrollmentProofs).to.have.length(1);
+
+      cancelled = false;
+      root.querySelector(".add-passkey").click();
+      await waitUntil(() => dialog.open);
+      dialog.querySelector(".verify-passkey").click();
+      await waitUntil(() => root.querySelectorAll(".passkey-row").length === 2);
+      expect(enrollmentProofs[1].assertion.id).to.equal("Y2FzZXk");
+      expect(verificationAttempts).to.deep.equal([{ action: "add" }, { action: "add" }]);
+    } finally {
+      credentials.get = originalGet;
+      credentials.create = originalCreate;
+    }
+  });
 
   describe("dark mode", () => {
     const root = document.documentElement;
@@ -332,7 +433,7 @@ describe("HaxcmsPasskeyDemo test", () => {
     it("keeps both steps' field wrappers transparent around the rounded inputs", async () => {
       const root = element.shadowRoot;
       expect(getComputedStyle(root.querySelector("#username")).backgroundColor).to.equal("rgba(0, 0, 0, 0)");
-      fill("username", "admin");
+      fill("username", "casey");
       await submit();
       await waitUntil(() => root.querySelector("#password"));
       expect(getComputedStyle(root.querySelector("#password")).backgroundColor).to.equal("rgba(0, 0, 0, 0)");

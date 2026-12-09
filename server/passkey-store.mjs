@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 export const privateDirectory = ".passkey-data";
 
-export function openPasskeyStore(directory, accountId) {
+export function openPasskeyStore(directory) {
   const filename = join(directory, "accounts.json");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
 
@@ -35,16 +35,21 @@ export function openPasskeyStore(directory, accountId) {
     accounts = {};
   }
 
-  // Keep credentials from earlier demos under their original account IDs.
-  if (!Object.hasOwn(accounts, accountId)) {
-    accounts[accountId] = { userHandle: randomBytes(32).toString("base64url"), passkeys: [] };
-    write(accounts);
-  }
-
   function writePasskeys(id, passkeys) {
     const updated = { ...accounts, [id]: { ...accounts[id], passkeys } };
     write(updated);
     accounts = updated;
+  }
+
+  // Commit a step-up signature counter only if its passkey change can also commit.
+  function verifiedPasskeys(id, proof) {
+    const { passkeys } = accounts[id];
+    if (!proof) return passkeys;
+    const index = passkeys.findIndex(item => item.credentialId === proof.credentialId);
+    const credential = passkeys[index];
+    if (!credential || credential.counter !== proof.counter) return undefined;
+    if (credential.counter === proof.nextCounter) return passkeys;
+    return passkeys.with(index, { ...credential, counter: proof.nextCounter });
   }
 
   return {
@@ -71,13 +76,15 @@ export function openPasskeyStore(directory, accountId) {
       writePasskeys(id, account.passkeys.with(index, { ...current, counter }));
       return true;
     },
-    add(id, passkey) {
+    add(id, passkey, proof) {
+      const passkeys = verifiedPasskeys(id, proof);
+      if (!passkeys) return "changed";
       if (Object.values(accounts).some(account =>
         account.passkeys.some(existing => existing.credentialId === passkey.credentialId))) {
-        return false;
+        return "duplicate";
       }
-      writePasskeys(id, [...accounts[id].passkeys, passkey]);
-      return true;
+      writePasskeys(id, [...passkeys, passkey]);
+      return "saved";
     },
     rename(id, credentialId, name) {
       const { passkeys } = accounts[id];
@@ -86,12 +93,13 @@ export function openPasskeyStore(directory, accountId) {
       writePasskeys(id, passkeys.with(index, { ...passkeys[index], name }));
       return true;
     },
-    remove(id, credentialId) {
-      const { passkeys } = accounts[id];
+    remove(id, credentialId, proof) {
+      const passkeys = verifiedPasskeys(id, proof);
+      if (!passkeys) return "changed";
       const remaining = passkeys.filter(item => item.credentialId !== credentialId);
-      if (remaining.length === passkeys.length) return false;
+      if (remaining.length === passkeys.length) return "missing";
       writePasskeys(id, remaining);
-      return true;
+      return "removed";
     },
   };
 }

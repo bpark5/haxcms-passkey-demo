@@ -1,10 +1,11 @@
-import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import {
   generateAuthenticationOptions, generateRegistrationOptions,
   verifyAuthenticationResponse, verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { createLocalPasskeyStateFactory } from "./local-passkey-state.mjs";
+import { createLocalRateLimiter } from "./local-rate-limiter.mjs";
 import { privateDirectory } from "./passkey-store.mjs";
 
 const challengeLifetime = 120_000;
@@ -17,27 +18,31 @@ const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const derivePassword = promisify(scrypt);
 const routes = {
   "/session": ["GET", "POST", "DELETE"],
+  "/session/everywhere": ["DELETE"],
   "/signup": ["POST"],
   "/passkey-sign-in/options": ["POST"],
   "/passkey-sign-in": ["POST"],
+  "/passkeys/verification/options": ["POST"],
   "/passkeys/options": ["POST"],
   "/passkeys": ["POST", "PATCH", "DELETE"],
 };
 
+function digest(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
 function readToken(context, name, options) {
   const cookie = context.cookies.get(name, options);
   if (typeof cookie !== "string") return undefined;
-  // The original admin sessions used an unprefixed token.
-  if (tokenPattern.test(cookie)) return { username: "admin", id: cookie };
   const [username, id, extra] = cookie.split(".");
   if (!extra && usernamePattern.test(username) && tokenPattern.test(id) && cookie === `${username}.${id}`) {
-    return { username, id };
+    return { username, id: digest(id) };
   }
 }
 
 function createToken(username) {
   const id = randomBytes(32).toString("base64url");
-  return { id, value: username === "admin" ? id : `${username}.${id}` };
+  return { id: digest(id), value: `${username}.${id}` };
 }
 
 function normalizeUsername(value) {
@@ -74,12 +79,15 @@ export function createPasskeyApi({
   now = Date.now,
   pathPrefix = apiPath,
   createState = createLocalPasskeyStateFactory({ directory, now }),
+  limitAttempt = createLocalRateLimiter(now),
+  clientAddress = context => context.req && context.req.socket && context.req.socket.remoteAddress,
   requestOrigin = context => `${context.protocol}://${context.host}`,
   allowedOrigin = origin => /^https?:\/\/localhost(?::\d+)?$/.test(origin),
 } = {}) {
-  const demoSalt = randomBytes(16).toString("base64url");
-  const demoPassword = { salt: demoSalt, hash: scryptSync("demo123", demoSalt, 32).toString("base64url") };
-  const stateFor = username => createState(username === "admin" ? "demo-admin" : `user:${username}`);
+  const fallbackPassword = {
+    salt: randomBytes(16).toString("base64url"), hash: randomBytes(32).toString("base64url"),
+  };
+  const stateFor = username => createState(`user:${username}`);
 
   async function accountSummary(username, state) {
     const { passkeys } = await state.account();
@@ -93,62 +101,51 @@ export function createPasskeyApi({
     if (token) await stateFor(token.username).deleteSession(token.id);
   }
 
-  async function signIn(context, username, state, previousToken, options) {
+  function setSessionCookie(context, token, options) {
+    context.cookies.set(cookieName, token.value, { ...options, maxAge: sessionLifetime });
+  }
+
+  async function signIn(context, username, state, previousToken, options, generation) {
     const account = await accountSummary(username, state);
     const token = createToken(username);
+    if (!await state.createSession(token.id, sessionLifetime, generation)) {
+      throw requestError(409, "Account security changed. Try signing in again.");
+    }
     await deleteSession(previousToken);
-    await state.createSession(token.id, sessionLifetime);
-    context.cookies.set(cookieName, token.value, { ...options, maxAge: sessionLifetime });
+    setSessionCookie(context, token, options);
     context.body = { account };
   }
 
-  async function signInWithPasskey(context, route, origin, sessionToken, cookieOptions) {
-    const rpID = new URL(origin).hostname;
-    const attempt = readToken(context, signInCookie, cookieOptions);
-    const attemptState = attempt && stateFor(attempt.username);
-    const pending = attempt && await attemptState.consumeSignInChallenge(attempt.id);
-    if (route.endsWith("/options")) {
-      const { username: submittedUsername } = await readJSON(context);
-      const username = normalizeUsername(submittedUsername);
-      if (!usernamePattern.test(username)) {
-        throw requestError(401, "Passkey sign-in isn't available for this username.");
-      }
-      const state = stateFor(username);
-      if (username !== "admin" && !await state.password()) {
-        throw requestError(401, "Passkey sign-in isn't available for this username.");
-      }
-      const { userHandle, passkeys } = await state.account();
-      if (!passkeys.length) {
-        throw requestError(404, "No passkey is enrolled for this account. Sign in with your password to add one.");
-      }
-      const options = await generateAuthenticationOptions({
-        rpID,
-        userVerification: "required",
-        timeout: challengeLifetime,
-        allowCredentials: passkeys.map(({ credentialId, transports }) => ({ id: credentialId, transports })),
-      });
-      const token = createToken(username);
-      await state.saveSignInChallenge(token.id, {
-        challenge: options.challenge, origin, userHandle, expiresAt: now() + challengeLifetime,
-      }, challengeLifetime);
-      context.cookies.set(signInCookie, token.value, { ...cookieOptions, maxAge: challengeLifetime });
-      context.body = options;
-      return;
+  async function rateLimit(context, scope, key, limit, lifetime = 60_000) {
+    const retryIn = await limitAttempt(`${scope}:${digest(key)}`, limit, lifetime);
+    if (retryIn > 0) {
+      context.set("Retry-After", String(Math.ceil(retryIn / 1000)));
+      throw requestError(429, "Too many attempts. Try again later.");
     }
+  }
 
-    context.cookies.set(signInCookie, null, cookieOptions);
-    if (!pending || pending.origin !== origin || pending.expiresAt <= now()) {
-      throw requestError(400, "The passkey sign-in request expired or was already used. Try again.");
-    }
-    const state = attemptState;
-    const response = await readJSON(context);
-    const { userHandle, passkeys } = await state.account();
-    const credential = passkeys.find(passkey => passkey.credentialId === response.id);
+  async function verifyPassword(state, password) {
+    const record = state && await state.password();
+    const { salt, hash } = record || fallbackPassword;
+    const valid = typeof password === "string" && password.length <= 128 &&
+      timingSafeEqual(await derivePassword(password, salt, 32), Buffer.from(hash, "base64url"));
+    return !!record && valid;
+  }
+
+  async function authenticationOptions(origin, passkeys) {
+    return generateAuthenticationOptions({
+      rpID: new URL(origin).hostname,
+      userVerification: "required",
+      timeout: challengeLifetime,
+      allowCredentials: passkeys && passkeys.map(({ credentialId, transports }) => ({ id: credentialId, transports })),
+    });
+  }
+
+  async function verifyAssertion(account, origin, pending, response, requireHandle) {
+    const credential = account && account.passkeys.find(passkey => passkey.credentialId === response.id);
     const returnedHandle = response.response && response.response.userHandle;
-    if (pending.userHandle !== userHandle || !credential || !response.response ||
-      (returnedHandle != null && returnedHandle !== pending.userHandle)) {
-      throw requestError(401, "This passkey isn't enrolled for this account.");
-    }
+    if (!credential || !response.response || ((requireHandle || returnedHandle != null) &&
+      returnedHandle !== account.userHandle)) return false;
 
     let result;
     try {
@@ -156,7 +153,7 @@ export function createPasskeyApi({
         response,
         expectedChallenge: pending.challenge,
         expectedOrigin: origin,
-        expectedRPID: rpID,
+        expectedRPID: new URL(origin).hostname,
         requireUserVerification: true,
         credential: {
           id: credential.credentialId,
@@ -165,13 +162,82 @@ export function createPasskeyApi({
         },
       });
     } catch {
+      return false;
+    }
+    if (!result.verified || pending.expiresAt <= now()) return;
+    return { credentialId: credential.credentialId, counter: credential.counter,
+      nextCounter: result.authenticationInfo.newCounter };
+  }
+
+  function freshAtOrigin(pending, origin) {
+    return pending && pending.origin === origin && pending.expiresAt > now();
+  }
+
+  async function signInWithPasskey(context, route, origin, sessionToken, cookieOptions, address) {
+    const attempt = readToken(context, signInCookie, cookieOptions);
+    if (route.endsWith("/options")) {
+      await rateLimit(context, "sign-in-options", address, 30);
+    }
+    const attemptState = attempt && stateFor(attempt.username);
+    const pending = attempt && await attemptState.consumeSignInChallenge(attempt.id);
+    if (route.endsWith("/options")) {
+      const { username: submittedUsername } = await readJSON(context);
+      const username = normalizeUsername(submittedUsername);
+      if (!usernamePattern.test(username)) throw requestError(400, "Enter a valid username.");
+      // Discoverable credentials let every username receive the same options without a lookup.
+      const options = await authenticationOptions(origin);
+      const token = createToken(username);
+      await stateFor(username).saveSignInChallenge(token.id, {
+        challenge: options.challenge, origin, expiresAt: now() + challengeLifetime,
+      }, challengeLifetime);
+      context.cookies.set(signInCookie, token.value, { ...cookieOptions, maxAge: challengeLifetime });
+      context.body = options;
+      return;
+    }
+
+    context.cookies.set(signInCookie, null, cookieOptions);
+    if (!freshAtOrigin(pending, origin)) {
+      throw requestError(400, "The passkey sign-in request expired or was already used. Try again.");
+    }
+    const response = await readJSON(context);
+    const generation = await attemptState.generation();
+    const account = await attemptState.account({ createHandle: false });
+    const assertion = await verifyAssertion(account, origin, pending, response, true);
+    if (!assertion || !await attemptState.updateCounter(assertion, assertion.nextCounter)) {
       throw requestError(401, "Could not verify the passkey. Try again.");
     }
-    if (!result.verified) throw requestError(401, "Could not verify the passkey. Try again.");
-    if (pending.expiresAt <= now() || !await state.updateCounter(credential, result.authenticationInfo.newCounter)) {
-      throw requestError(401, "The passkey sign-in request expired or changed. Try again.");
+    await signIn(context, attempt.username, attemptState, sessionToken, cookieOptions, generation);
+  }
+
+  function verificationRule(action, credentialId, passkeys) {
+    if (action === "add" && credentialId === undefined) return passkeys.length ? "passkey" : "password";
+    if (action !== "remove" || typeof credentialId !== "string" || !credentialId) {
+      throw requestError(400, "Send a valid passkey action and credential ID.");
     }
-    await signIn(context, attempt.username, state, sessionToken, cookieOptions);
+    if (!passkeys.some(passkey => passkey.credentialId === credentialId)) {
+      throw requestError(404, "This passkey isn't enrolled for this account.");
+    }
+    return passkeys.length === 1 ? "password" : "either";
+  }
+
+  async function verifyChange(context, state, session, account, origin, action, body) {
+    const { credentialId } = body;
+    const pending = await state.consumeChallenge(session.id, "verification");
+    if (!await state.hasSession(session.id)) throw requestError(401, "Your session ended. Sign in again.");
+    const rule = verificationRule(action, credentialId, account.passkeys);
+    if (Object.hasOwn(body, "password") && rule !== "passkey") {
+      await rateLimit(context, "confirmation", session.username, 12);
+      if (!await verifyPassword(state, body.password)) {
+        throw requestError(403, "Your password was incorrect.");
+      }
+      return { expiresAt: now() + challengeLifetime };
+    }
+    if (rule === "password") throw requestError(403, "Confirm your password to continue.");
+    const matches = freshAtOrigin(pending, origin) && pending.action === action &&
+      pending.credentialId === credentialId && body.assertion;
+    const proof = matches && await verifyAssertion(account, origin, pending, body.assertion, false);
+    if (!proof) throw requestError(403, "Verify with an enrolled passkey to continue.");
+    return { expiresAt: pending.expiresAt, proof };
   }
 
   return async (context, next) => {
@@ -212,7 +278,9 @@ export function createPasskeyApi({
         signed: false, httpOnly: true, sameSite: "strict", path: pathPrefix, secure: context.protocol === "https",
       };
       const session = readToken(context, cookieName, cookieOptions);
+      const address = clientAddress(context) || "unknown";
       if (route === "/signup") {
+        await rateLimit(context, "signup", address, 8);
         const { username: submittedUsername, password } = await readJSON(context);
         const username = normalizeUsername(submittedUsername);
         if (!usernamePattern.test(username)) {
@@ -225,7 +293,7 @@ export function createPasskeyApi({
           throw requestError(400, "Use a password of at most 128 characters.");
         }
         const state = stateFor(username);
-        if (username === "admin" || await state.password()) {
+        if (await state.password()) {
           throw requestError(409, "That username is already taken.");
         }
         const salt = randomBytes(16).toString("base64url");
@@ -233,7 +301,7 @@ export function createPasskeyApi({
         if (!await state.createAccount({ salt, hash })) {
           throw requestError(409, "That username is already taken.");
         }
-        await signIn(context, username, state, session, cookieOptions);
+        await signIn(context, username, state, session, cookieOptions, await state.generation());
         context.status = 201;
         return;
       }
@@ -247,22 +315,21 @@ export function createPasskeyApi({
           context.cookies.set(cookieName, null, cookieOptions);
           context.body = { account: null };
         } else {
+          await rateLimit(context, "password-ip", address, 30);
           const { username: submittedUsername, password } = await readJSON(context);
           const username = normalizeUsername(submittedUsername);
           const state = usernamePattern.test(username) && stateFor(username);
-          const passwordRecord = username === "admin" ? demoPassword : state && await state.password();
-          const { salt, hash } = passwordRecord || demoPassword;
-          const valid = typeof password === "string" && password.length <= 128 &&
-            timingSafeEqual(await derivePassword(password, salt, 32), Buffer.from(hash, "base64url"));
-          if (!passwordRecord || !valid) {
+          await rateLimit(context, "password-account", state ? username : "", 12);
+          const generation = state && await state.generation();
+          if (!await verifyPassword(state, password)) {
             throw requestError(401, "Username or password was incorrect.");
           }
-          await signIn(context, username, state, session, cookieOptions);
+          await signIn(context, username, state, session, cookieOptions, generation);
         }
         return;
       }
       if (route.startsWith("/passkey-sign-in")) {
-        await signInWithPasskey(context, route, origin, session, cookieOptions);
+        await signInWithPasskey(context, route, origin, session, cookieOptions, address);
         return;
       }
 
@@ -271,6 +338,12 @@ export function createPasskeyApi({
         throw requestError(401, "Your session expired. Sign in again.");
       }
       const { username, id: token } = session;
+      if (route === "/session/everywhere") {
+        if (!await state.revokeSessions(token)) throw requestError(401, "Your session ended. Sign in again.");
+        context.cookies.set(cookieName, null, cookieOptions);
+        context.body = { account: null };
+        return;
+      }
       if (context.method === "PATCH") {
         const { credentialId, name } = await readJSON(context);
         const trimmedName = typeof name === "string" ? name.trim() : "";
@@ -286,20 +359,42 @@ export function createPasskeyApi({
         context.body = { account: await accountSummary(username, state) };
         return;
       }
-      if (context.method === "DELETE") {
-        const { credentialId } = await readJSON(context);
-        if (typeof credentialId !== "string" || !credentialId) {
-          throw requestError(400, "Send the credential ID of the passkey to remove.");
+      if (route === "/passkeys/verification/options") {
+        const { action, credentialId } = await readJSON(context);
+        const { passkeys } = await state.account();
+        if (verificationRule(action, credentialId, passkeys) === "password") {
+          throw requestError(403, "Confirm your password to continue.");
         }
-        const removed = await state.removePasskey(token, credentialId);
+        const options = await authenticationOptions(origin, passkeys);
+        const pending = { challenge: options.challenge, action, credentialId, origin, expiresAt: now() + challengeLifetime };
+        if (!await state.saveChallenge(token, "verification", pending, challengeLifetime)) {
+          throw requestError(401, "Your session ended. Sign in again.");
+        }
+        context.body = options;
+        return;
+      }
+
+      if (context.method === "DELETE") {
+        const body = await readJSON(context);
+        const account = await state.account();
+        const { expiresAt, proof } = await verifyChange(context, state, session, account, origin, "remove", body);
+        const replacement = createToken(username);
+        if (expiresAt <= now()) throw requestError(403, "Verification expired. Try again.");
+        const removed = await state.removePasskey(token, body.credentialId, proof, replacement.id, sessionLifetime);
         if (removed === "expired") throw requestError(401, "Your session ended. Sign in again.");
+        if (removed === "changed") throw requestError(409, "The verifying passkey changed. Try again.");
         if (removed === "missing") throw requestError(404, "This passkey isn't enrolled for this account.");
+        setSessionCookie(context, replacement, cookieOptions);
         context.body = { account: await accountSummary(username, state) };
         return;
       }
+
       const rpID = new URL(origin).hostname;
       if (route === "/passkeys/options") {
-        const { userHandle, passkeys } = await state.account();
+        const body = await readJSON(context);
+        const account = await state.account();
+        const { expiresAt, proof } = await verifyChange(context, state, session, account, origin, "add", body);
+        const { userHandle, passkeys } = account;
         const options = await generateRegistrationOptions({
           rpID,
           rpName: "HAXCMS Passkey Demo",
@@ -313,16 +408,18 @@ export function createPasskeyApi({
             transports: passkey.transports,
           })),
         });
-        const registration = { challenge: options.challenge, origin, expiresAt: now() + challengeLifetime };
-        if (!await state.saveChallenge(token, registration, challengeLifetime)) {
+        const lifetime = expiresAt - now();
+        if (lifetime <= 0) throw requestError(403, "Verification expired. Try again.");
+        const registration = { challenge: options.challenge, origin, expiresAt, proof };
+        if (!await state.saveChallenge(token, "registration", registration, lifetime)) {
           throw requestError(401, "Your session ended. Sign in again.");
         }
         context.body = options;
         return;
       }
 
-      const registration = await state.consumeChallenge(token);
-      if (!registration || registration.origin !== origin || registration.expiresAt <= now()) {
+      const registration = await state.consumeChallenge(token, "registration");
+      if (!freshAtOrigin(registration, origin)) {
         throw requestError(400, "The passkey request expired or was already used. Try again.");
       }
 
@@ -345,15 +442,19 @@ export function createPasskeyApi({
       if (!result.verified) throw requestError(400, "Could not verify the passkey. Try again.");
 
       const { credential } = result.registrationInfo;
+      const replacement = createToken(username);
+      if (registration.expiresAt <= now()) throw requestError(400, "The passkey request expired. Try again.");
       const saved = await state.addPasskey(token, {
         credentialId: credential.id,
         publicKeyCose: Buffer.from(credential.publicKey).toString("base64url"),
         counter: credential.counter,
         transports: credential.transports || [],
         createdAt: new Date(now()).toISOString(),
-      });
+      }, registration.proof, replacement.id, sessionLifetime);
       if (saved === "expired") throw requestError(401, "Your session ended. Sign in again.");
+      if (saved === "changed") throw requestError(409, "The verifying passkey changed. Try again.");
       if (saved === "duplicate") throw requestError(409, "This passkey is already enrolled.");
+      setSessionCookie(context, replacement, cookieOptions);
       context.status = 201;
       context.body = { account: await accountSummary(username, state) };
     } catch (error) {

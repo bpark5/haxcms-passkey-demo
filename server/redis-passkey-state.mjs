@@ -1,26 +1,69 @@
 import { randomBytes } from "node:crypto";
 
-const saveChallengeWithSession = `
-  if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
-  redis.call('PSETEX', KEYS[2], ARGV[1], ARGV[2])
+// Every session is valid only in the account generation in which it was issued.
+const activeSession = `
+  local generation = redis.call('GET', KEYS[2]) or '0'
+  if redis.call('GET', KEYS[1]) ~= generation then return -1 end
+`;
+const createSessionAtGeneration = `
+  local generation = redis.call('GET', KEYS[2]) or '0'
+  if generation ~= ARGV[1] then return 0 end
+  redis.call('PSETEX', KEYS[1], ARGV[2], generation)
   return 1
 `;
-const saveCredentialWithSession = `
-  if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
-  return redis.call('HSETNX', KEYS[2], ARGV[1], ARGV[2])
+const revokeSessions = activeSession + `
+  redis.call('INCR', KEYS[2])
+  redis.call('DEL', KEYS[1])
+  return 1
 `;
-const renameCredentialWithSession = `
-  if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
-  local stored = redis.call('HGET', KEYS[2], ARGV[1])
+const saveChallengeWithSession = activeSession + `
+  redis.call('PSETEX', KEYS[3], ARGV[1], ARGV[2])
+  return 1
+`;
+const consumeChallengeWithSession = activeSession + `
+  return redis.call('GETDEL', KEYS[3])
+`;
+const verifyCounter = `
+  local proofId = ARGV[4]
+  local verified
+  if proofId ~= '' then
+    local stored = redis.call('HGET', KEYS[3], proofId)
+    if not stored then return -2 end
+    verified = cjson.decode(stored)
+    if verified.counter ~= tonumber(ARGV[5]) then return -2 end
+  end
+`;
+const saveCounter = `
+  if verified and proofId ~= ARGV[1] and verified.counter ~= tonumber(ARGV[6]) then
+    verified.counter = tonumber(ARGV[6])
+    redis.call('HSET', KEYS[3], proofId, cjson.encode(verified))
+  end
+`;
+const rotateSession = saveCounter + `
+  local nextGeneration = redis.call('INCR', KEYS[2])
+  redis.call('PSETEX', KEYS[4], ARGV[3], tostring(nextGeneration))
+  redis.call('DEL', KEYS[1])
+  return 1
+`;
+const saveCredentialWithSession = activeSession + verifyCounter + `
+  if redis.call('HSETNX', KEYS[3], ARGV[1], ARGV[2]) == 0 then return 0 end
+` + rotateSession;
+const renameCredentialWithSession = activeSession + `
+  local stored = redis.call('HGET', KEYS[3], ARGV[1])
   if not stored then return 0 end
   local credential = cjson.decode(stored)
   credential.name = ARGV[2]
-  redis.call('HSET', KEYS[2], ARGV[1], cjson.encode(credential))
+  redis.call('HSET', KEYS[3], ARGV[1], cjson.encode(credential))
   return 1
 `;
-const removeCredentialWithSession = `
-  if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
-  return redis.call('HDEL', KEYS[2], ARGV[1])
+const removeCredentialWithSession = activeSession + verifyCounter + `
+  if redis.call('HDEL', KEYS[3], ARGV[1]) == 0 then return 0 end
+` + rotateSession;
+const countAttempt = `
+  local attempts = redis.call('INCR', KEYS[1])
+  if attempts == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+  if attempts <= tonumber(ARGV[2]) then return 0 end
+  return redis.call('PTTL', KEYS[1])
 `;
 const updateCredentialCounter = `
   local stored = redis.call('HGET', KEYS[1], ARGV[1])
@@ -35,17 +78,14 @@ const updateCredentialCounter = `
   return 1
 `;
 
-/** Scope credentials, sessions, and challenges to an account on this relying party. */
-export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl = globalThis.fetch }) {
-  const prefix = `haxcms-passkey:v1:${rpID}:${accountId}`;
-  const passwordKey = prefix + ":password";
-  const userHandleKey = prefix + ":user-handle";
-  const credentialsKey = prefix + ":passkeys";
-  const sessionKey = id => prefix + ":session:" + id;
-  const challengeKey = id => prefix + ":challenge:" + id;
-  const signInKey = id => prefix + ":sign-in:" + id;
+export function createRedisRateLimiter({ url, token, rpID, fetchImpl }) {
+  const redis = createRedisClient(url, token, fetchImpl);
+  return (key, limit, lifetime) => redis("EVAL", countAttempt, 1,
+    `haxcms-passkey:v1:${rpID}:rate:${key}`, lifetime, limit);
+}
 
-  async function redis(...command) {
+function createRedisClient(url, token, fetchImpl) {
+  return async (...command) => {
     const response = await fetchImpl(url, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -56,7 +96,24 @@ export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl
     const data = await response.json();
     if (data.error || !Object.hasOwn(data, "result")) throw new Error("Passkey store command failed.");
     return data.result;
-  }
+  };
+}
+
+/** Scope credentials, sessions, and challenges to an account on this relying party. */
+export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl = globalThis.fetch }) {
+  const prefix = `haxcms-passkey:v1:${rpID}:${accountId}`;
+  const passwordKey = prefix + ":password";
+  const userHandleKey = prefix + ":user-handle";
+  const credentialsKey = prefix + ":passkeys";
+  const generationKey = prefix + ":session-generation";
+  const sessionKey = digest => prefix + ":session-digest:" + digest;
+  const challengeKey = (digest, kind) => prefix + ":" + kind + ":" + digest;
+  const signInKey = digest => prefix + ":sign-in:" + digest;
+  const redis = createRedisClient(url, token, fetchImpl);
+  const sessionCommand = (script, digest, keys = [], ...args) =>
+    redis("EVAL", script, 2 + keys.length, sessionKey(digest), generationKey, ...keys, ...args);
+
+  const proofArgs = proof => proof ? [proof.credentialId, proof.counter, proof.nextCounter] : ["", 0, 0];
 
   async function getUserHandle() {
     const stored = await redis("GET", userHandleKey);
@@ -74,9 +131,9 @@ export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl
     async createAccount(password) {
       return (await redis("SET", passwordKey, JSON.stringify(password), "NX")) === "OK";
     },
-    async account() {
+    async account({ createHandle = true } = {}) {
       const [userHandle, values] = await Promise.all([
-        getUserHandle(), redis("HVALS", credentialsKey),
+        createHandle ? getUserHandle() : redis("GET", userHandleKey), redis("HVALS", credentialsKey),
       ]);
       const passkeys = values.map(value => {
         const credential = JSON.parse(value);
@@ -97,35 +154,39 @@ export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl
         credential.credentialId, credential.counter, counter);
       return updated === 1;
     },
-    hasSession: async id => !!id && (await redis("EXISTS", sessionKey(id))) === 1,
-    createSession: (id, lifetime) => redis("SET", sessionKey(id), accountId, "PX", lifetime),
-    async deleteSession(id) {
-      if (id) await redis("DEL", sessionKey(id), challengeKey(id));
+    generation: async () => (await redis("GET", generationKey)) || "0",
+    hasSession: async digest => (await sessionCommand(activeSession + "return 1", digest)) === 1,
+    createSession: async (digest, lifetime, generation) =>
+      (await sessionCommand(createSessionAtGeneration, digest, [], generation, lifetime)) === 1,
+    async deleteSession(digest) {
+      await redis("DEL", sessionKey(digest), challengeKey(digest, "registration"), challengeKey(digest, "verification"));
     },
-    async saveChallenge(id, registration, lifetime) {
-      return (await redis("EVAL", saveChallengeWithSession, 2, sessionKey(id), challengeKey(id),
-        lifetime, JSON.stringify(registration))) === 1;
+    revokeSessions: async digest => (await sessionCommand(revokeSessions, digest)) === 1,
+    async saveChallenge(digest, kind, challenge, lifetime) {
+      return (await sessionCommand(saveChallengeWithSession, digest, [challengeKey(digest, kind)],
+        lifetime, JSON.stringify(challenge))) === 1;
     },
-    async consumeChallenge(id) {
-      const value = await redis("GETDEL", challengeKey(id));
-      return value ? JSON.parse(value) : undefined;
+    async consumeChallenge(digest, kind) {
+      const value = await sessionCommand(consumeChallengeWithSession, digest, [challengeKey(digest, kind)]);
+      return typeof value === "string" ? JSON.parse(value) : undefined;
     },
-    async addPasskey(id, passkey) {
-      const saved = await redis("EVAL", saveCredentialWithSession, 2, sessionKey(id), credentialsKey,
-        passkey.credentialId, JSON.stringify(passkey));
+    async addPasskey(digest, passkey, proof, replacement, lifetime) {
+      const saved = await sessionCommand(saveCredentialWithSession, digest, [credentialsKey, sessionKey(replacement)],
+        passkey.credentialId, JSON.stringify(passkey), lifetime, ...proofArgs(proof));
       if (saved === -1) return "expired";
+      if (saved === -2) return "changed";
       return saved === 1 ? "saved" : "duplicate";
     },
-    async renamePasskey(id, credentialId, name) {
-      const renamed = await redis("EVAL", renameCredentialWithSession, 2,
-        sessionKey(id), credentialsKey, credentialId, name);
+    async renamePasskey(digest, credentialId, name) {
+      const renamed = await sessionCommand(renameCredentialWithSession, digest, [credentialsKey], credentialId, name);
       if (renamed === -1) return "expired";
       return renamed === 1 ? "renamed" : "missing";
     },
-    async removePasskey(id, credentialId) {
-      const removed = await redis("EVAL", removeCredentialWithSession, 2,
-        sessionKey(id), credentialsKey, credentialId);
+    async removePasskey(digest, credentialId, proof, replacement, lifetime) {
+      const removed = await sessionCommand(removeCredentialWithSession, digest, [credentialsKey, sessionKey(replacement)],
+        credentialId, "", lifetime, ...proofArgs(proof));
       if (removed === -1) return "expired";
+      if (removed === -2) return "changed";
       return removed === 1 ? "removed" : "missing";
     },
   };

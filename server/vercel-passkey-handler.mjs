@@ -1,8 +1,10 @@
+import { isIP } from "node:net";
 import { apiPath, createPasskeyApi } from "./passkey-api.mjs";
-import { createRedisPasskeyState } from "./redis-passkey-state.mjs";
+import { createRedisPasskeyState, createRedisRateLimiter } from "./redis-passkey-state.mjs";
 
 const routes = {
   session: "/session", signup: "/signup", options: "/passkeys/options", register: "/passkeys",
+  "sign-out-everywhere": "/session/everywhere", "verify-options": "/passkeys/verification/options",
   "sign-in-options": "/passkey-sign-in/options", "sign-in": "/passkey-sign-in",
 };
 
@@ -51,6 +53,13 @@ export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
     if (!handlers.has(url.origin)) {
       handlers.set(url.origin, createPasskeyApi({
         allowedOrigin: origin => origin === url.origin,
+        clientAddress: context => {
+          const address = context.get("x-vercel-forwarded-for");
+          return address && isIP(address) ? address : undefined;
+        },
+        limitAttempt: createRedisRateLimiter({
+          url: redisURL, token: redisToken, rpID: url.hostname, fetchImpl,
+        }),
         createState: accountId =>
           createRedisPasskeyState({ url: redisURL, token: redisToken, rpID: url.hostname, accountId, fetchImpl }),
       }));

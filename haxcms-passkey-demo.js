@@ -18,6 +18,7 @@ import { haxUiStyles } from "./lib/hax-ui-styles.js";
 const icons = {
   key: new URL("./icons/key.svg", import.meta.url).href,
   login: new URL("./icons/login.svg", import.meta.url).href,
+  account: new URL("./icons/account-circle.svg", import.meta.url).href,
   edit: new URL("./icons/edit.svg", import.meta.url).href,
   delete: new URL("./icons/delete.svg", import.meta.url).href,
   visibility: new URL("./icons/visibility.svg", import.meta.url).href,
@@ -43,7 +44,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       _ready: { state: true },
       _busy: { state: true },
       _supported: { state: true },
-      _hasPasskey: { state: true },
+      _passkeyAction: { state: true },
       _passwordStep: { state: true },
       _signup: { state: true },
       _offerPasskey: { state: true },
@@ -71,7 +72,6 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._password = "";
     this._showPassword = false;
     this._passwordStep = false;
-    this._hasPasskey = false;
     this._signup = false;
     this._offerPasskey = false;
     this.t = {
@@ -104,7 +104,13 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       empty: "No passkeys enrolled.",
       passkey: "Passkey",
       credentialId: "Credential ID",
-      signOut: "Sign out",
+      signOut: "Log out",
+      signOutEverywhere: "Log out everywhere",
+      signedOutEverywhere: "Logged out of all sessions.",
+      confirmPassword: "Confirm your password",
+      verifyPasskey: "Verify with a passkey",
+      verifyEnrolledPasskey: "Use an enrolled passkey to continue.",
+      verifyRemoval: "Confirm your password or use an enrolled passkey.",
       passkeyPrompt: "Follow the prompt from your browser or device.",
       passkeyAdded: "Passkey added to this account.",
       renamePasskey: "Rename passkey",
@@ -164,6 +170,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
             <p class="welcome">${this._renderWelcome(account)}</p>
             ${this._error ? html`<p class="error-message" role="alert">${this._error}</p>` : ""}
             ${account ? (this._offerPasskey ? this._renderEnrollmentOffer() : this._renderAccount(account)) : this._renderLogin()}
+            ${account ? this._renderPasskeyVerification(account) : ""}
             <p class="welcome notice" role="status">${this._notice}</p>
           </div>
         </main>
@@ -210,7 +217,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
             </button>
           </div>
         ` : ""}
-        <button class="continue-button" type="submit"
+        <button class=${signup ? "hax-ui-btn ghost signup-button" : "continue-button"} type="submit"
           ?disabled=${disabled || (!passwordStep && !this._username.trim()) || ((passwordStep || signup) && !this._password)}>
           ${signup ? (this._busy ? this.t.creatingAccount : this.t.createAccount) : passwordStep ? html`
             <simple-icon-lite src=${icons.login} aria-hidden="true"></simple-icon-lite>
@@ -219,12 +226,13 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         </button>
       </form>
       ${!passwordStep ? html`
-        <button class="text-button signup-link" type="button" ?disabled=${disabled} @click=${this._toggleSignup}>
+        <button class=${signup ? "text-button signup-link" : "hax-ui-btn ghost signup-button signup-link"}
+          type="button" ?disabled=${disabled} @click=${this._toggleSignup}>
           ${signup ? this.t.backToLogin : this.t.createAccount}
         </button>
       ` : ""}
-      ${passwordStep && this._hasPasskey ? html`
-        <button class="text-button passkey-login" type="button" ?disabled=${disabled} @click=${this._signInWithPasskey}>
+      ${passwordStep && this._supported ? html`
+        <button class="hax-ui-btn ghost passkey-login" type="button" ?disabled=${disabled} @click=${this._signInWithPasskey}>
           ${this.t.passkeyLogin}
         </button>
       ` : ""}
@@ -234,7 +242,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
   _renderAddPasskeyButton() {
     return html`
       <button class="continue-button add-passkey" type="button" ?disabled=${this._busy || !this._supported}
-        @click=${this._addPasskey}>
+        @click=${this._openPasskeyAddition}>
         <simple-icon-lite src=${icons.key} aria-hidden="true"></simple-icon-lite>
         ${this.t.addPasskey}
       </button>
@@ -288,9 +296,17 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       <div class="account-actions">
         ${this._renderAddPasskeyButton()}
         ${!this._supported ? html`<p class="welcome">${this.t.passkeysUnsupported}</p>` : ""}
-        <button class="text-button" type="button" ?disabled=${this._busy} @click=${this._signOut}>
-          ${this.t.signOut}
-        </button>
+        <div class="log-out-actions">
+          <button class="hax-ui-btn ghost log-out" type="button" ?disabled=${this._busy}
+            @click=${() => this._signOut(false)}>
+            <simple-icon-lite src=${icons.account} aria-hidden="true"></simple-icon-lite>
+            ${this.t.signOut}
+          </button>
+          <button class="hax-ui-btn ghost sign-out-everywhere" type="button" ?disabled=${this._busy}
+            @click=${this._signOutEverywhere}>
+            ${this.t.signOutEverywhere}
+          </button>
+        </div>
       </div>
       <dialog class="passkey-dialog rename-passkey-dialog" aria-labelledby="rename-passkey-title">
         <h2 id="rename-passkey-title">${this.t.renamePasskey}</h2>
@@ -306,15 +322,39 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
           </div>
         </form>
       </dialog>
-      <dialog class="passkey-dialog delete-passkey-dialog" aria-labelledby="delete-passkey-title" aria-describedby="delete-passkey-detail">
-        <h2 id="delete-passkey-title">${this.t.deletePasskey}</h2>
-        <p id="delete-passkey-detail">${this.t.deletePasskeyConfirm}</p>
-        <form class="passkey-dialog-actions" method="dialog">
-          <button class="hax-ui-btn" type="submit" autofocus>${this.t.cancel}</button>
-          <button class="hax-ui-btn danger" type="button" @click=${this._removePasskey}>
-            <simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>
-            ${this.t.deletePasskey}
-          </button>
+    `;
+  }
+
+  _renderPasskeyVerification(account) {
+    const remove = this._passkeyAction === "remove";
+    const count = account.passkeys.length;
+    const password = remove || !count;
+    const passkey = this._supported && (remove ? count > 1 : count > 0);
+    return html`
+      <dialog class="passkey-dialog verification-dialog ${remove ? "delete-passkey-dialog" : ""}"
+        aria-labelledby="verification-title" aria-describedby="verification-detail"
+        @close=${this._clearConfirmationPassword}>
+        <h2 id="verification-title">${remove ? this.t.deletePasskey : this.t.addPasskey}</h2>
+        <p id="verification-detail">
+          ${remove ? this.t.deletePasskeyConfirm : ""}
+          ${password && passkey ? this.t.verifyRemoval :
+            password ? this.t.confirmPassword + "." : this.t.verifyEnrolledPasskey}
+        </p>
+        <form @submit=${this._confirmWithPassword} @keydown=${this._submitOnEnter}>
+          ${password ? html`<div class="field">
+            <simple-fields-field id="confirmation-password" type="password"
+              label=${this.t.confirmPassword} autocomplete="current-password"></simple-fields-field>
+          </div>` : ""}
+          <div class="passkey-dialog-actions">
+            <button class="hax-ui-btn cancel-verification" type="button" autofocus
+              @click=${this._cancelVerification}>${this.t.cancel}</button>
+            ${password ? html`<button class=${remove ? "hax-ui-btn danger" : "hax-ui-btn"} type="submit">
+              ${remove ? html`<simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>${this.t.deletePasskey}`
+                : this.t.addPasskey}
+            </button>` : ""}
+            ${passkey ? html`<button class="hax-ui-btn primary verify-passkey" type="button"
+              @click=${this._confirmWithPasskey}>${this.t.verifyPasskey}</button>` : ""}
+          </div>
         </form>
       </dialog>
     `;
@@ -331,8 +371,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._username = username;
     this._notice = "";
     this._error = "";
-    if (this._supported) await this._tryPasskeySignIn(true);
-    if (!this._account) this._passwordStep = true;
+    this._passwordStep = true;
     await this.updateComplete;
     this.renderRoot.querySelector(this._account ? "h1" : "#password").focus();
   }
@@ -342,7 +381,6 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._password = "";
     this._showPassword = false;
     this._passwordStep = false;
-    this._hasPasskey = false;
     this._signup = false;
     this._offerPasskey = false;
   }
@@ -437,21 +475,12 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
   }
 
   async _signInWithPasskey() {
-    if (this._busy || !this._ready || !this._hasPasskey || !this._passwordStep) return;
-    await this._tryPasskeySignIn(false);
-    await this.updateComplete;
-    const selector = this._account ? "h1" : this._hasPasskey ? ".passkey-login" : "#password";
-    this.renderRoot.querySelector(selector).focus();
-  }
-
-  async _tryPasskeySignIn(automatic) {
+    if (this._busy || !this._ready || !this._supported || !this._passwordStep) return;
     this._busy = true;
     this._error = "";
     this._notice = "";
-    let optionsJSON;
     try {
-      optionsJSON = await this._request("/passkey-sign-in/options", "POST", { username: this._username });
-      this._hasPasskey = true;
+      const optionsJSON = await this._request("/passkey-sign-in/options", "POST", { username: this._username });
       this._notice = this.t.passkeyPrompt;
       const response = await startAuthentication({ optionsJSON });
       const { account } = await this._request("/passkey-sign-in", "POST", response);
@@ -461,50 +490,103 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       this._notice = this.t.passkeyLoginSuccess;
     } catch (error) {
       this._notice = "";
-      if (!optionsJSON && (error.status === 401 || error.status === 404)) {
-        this._hasPasskey = false;
-        if (automatic) return;
-      }
-      const cancelled = error.name === "NotAllowedError" ||
-        (error.cause && error.cause.name === "NotAllowedError");
-      this._error = cancelled ? this.t.passkeyCancelled : error.message;
-    } finally {
-      this._busy = false;
-    }
-  }
-
-  async _addPasskey() {
-    if (this._busy || !this._account || !this._supported) return;
-    this._busy = true;
-    this._error = "";
-    this._notice = this.t.passkeyPrompt;
-    try {
-      const optionsJSON = await this._request("/passkeys/options", "POST");
-      const response = await startRegistration({ optionsJSON });
-      const { account } = await this._request("/passkeys", "POST", response);
-      this._account = account;
-      this._offerPasskey = false;
-      this._notice = this.t.passkeyAdded;
-    } catch (error) {
-      this._notice = "";
-      if (error.status === 401) {
-        this._handleExpiredSession();
-      } else if (error.name === "NotAllowedError") {
-        this._notice = this.t.passkeyCancelled;
-      } else {
-        this._error = error.message;
-      }
+      this._error = this._passkeyError(error);
     } finally {
       this._busy = false;
     }
     await this.updateComplete;
-    this.renderRoot.querySelector(this._account ? ".account-actions .continue-button" : "#username").focus();
+    this.renderRoot.querySelector(this._account ? "h1" : ".passkey-login").focus();
+  }
+
+  _passkeyError(error) {
+    const cancelled = error.name === "NotAllowedError" ||
+      (error.cause && error.cause.name === "NotAllowedError");
+    return cancelled ? this.t.passkeyCancelled : error.message;
+  }
+
+  _openPasskeyAddition(event) {
+    return this._openPasskeyVerification("add", event.currentTarget);
   }
 
   _confirmPasskeyDeletion(event) {
-    if (this._busy) return;
-    this._deletePasskeyButton = event.currentTarget;
-    this.renderRoot.querySelector(".delete-passkey-dialog").showModal();
+    return this._openPasskeyVerification("remove", event.currentTarget);
+  }
+
+  async _openPasskeyVerification(action, button) {
+    if (this._busy || !this._account) return;
+    this._passkeyAction = action;
+    this._passkeyActionButton = button;
+    await this.updateComplete;
+    this.renderRoot.querySelector(".verification-dialog").showModal();
+  }
+
+  _clearConfirmationPassword() {
+    const field = this.renderRoot.querySelector("#confirmation-password");
+    if (field) field.value = "";
+  }
+
+  _cancelVerification(event) {
+    this._clearConfirmationPassword();
+    event.currentTarget.closest("dialog").close();
+  }
+
+  _confirmWithPassword(event) {
+    event.preventDefault();
+    const field = this.renderRoot.querySelector("#confirmation-password");
+    if (!field) return;
+    if (!field.value) {
+      field.focus();
+      return;
+    }
+    return this._changePasskey({ password: field.value });
+  }
+
+  _confirmWithPasskey() {
+    return this._changePasskey();
+  }
+
+  async _changePasskey(proof) {
+    if (this._busy || !this._account) return;
+    const action = this._passkeyAction;
+    const button = this._passkeyActionButton;
+    const credentialId = button.dataset.credentialId;
+    this._clearConfirmationPassword();
+    this.renderRoot.querySelector(".verification-dialog").close();
+    this._busy = true;
+    this._error = "";
+    this._notice = "";
+    let changed = false;
+    try {
+      if (!proof) {
+        const optionsJSON = await this._request("/passkeys/verification/options", "POST", { action, credentialId });
+        this._notice = this.t.passkeyPrompt;
+        proof = { assertion: await startAuthentication({ optionsJSON }) };
+      }
+      if (action === "add") {
+        const optionsJSON = await this._request("/passkeys/options", "POST", proof);
+        this._notice = this.t.passkeyPrompt;
+        const response = await startRegistration({ optionsJSON });
+        const { account } = await this._request("/passkeys", "POST", response);
+        this._account = account;
+        this._offerPasskey = false;
+        this._notice = this.t.passkeyAdded;
+      } else {
+        const { account } = await this._request("/passkeys", "DELETE", { credentialId, ...proof });
+        this._account = account;
+        this._notice = this.t.passkeyDeleted;
+      }
+      changed = true;
+    } catch (error) {
+      this._notice = "";
+      if (error.status === 401) this._handleExpiredSession();
+      else this._error = this._passkeyError(error);
+    } finally {
+      this._busy = false;
+    }
+    await this.updateComplete;
+    const target = this._account ? (changed ? this.renderRoot.querySelector("h1") : button)
+      : this.renderRoot.querySelector("#username");
+    target.focus();
   }
 
   _openPasskeyRename(event, passkey) {
@@ -552,20 +634,20 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     event.currentTarget.closest("dialog").close();
   }
 
-  async _removePasskey() {
-    if (this._busy || !this._account) return;
-    const button = this._deletePasskeyButton;
-    this.renderRoot.querySelector(".delete-passkey-dialog").close();
-    this._deletePasskeyButton = null;
+  _signOutEverywhere() {
+    return this._signOut(true);
+  }
+
+  async _signOut(everywhere) {
+    if (this._busy) return;
     this._busy = true;
-    this._error = "";
     this._notice = "";
-    let removed = false;
+    this._error = "";
     try {
-      const { account } = await this._request("/passkeys", "DELETE", { credentialId: button.dataset.credentialId });
-      this._account = account;
-      this._notice = this.t.passkeyDeleted;
-      removed = true;
+      await this._request(everywhere ? "/session/everywhere" : "/session", "DELETE");
+      this._account = null;
+      this._resetLogin();
+      if (everywhere) this._notice = this.t.signedOutEverywhere;
     } catch (error) {
       if (error.status === 401) this._handleExpiredSession();
       else this._error = error.message;
@@ -573,27 +655,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       this._busy = false;
     }
     await this.updateComplete;
-    const target = this._account ? (removed ? this.renderRoot.querySelector("h1") : button)
-      : this.renderRoot.querySelector("#username");
-    target.focus();
-  }
-
-  async _signOut() {
-    if (this._busy) return;
-    this._busy = true;
-    this._notice = "";
-    this._error = "";
-    try {
-      await this._request("/session", "DELETE");
-      this._account = null;
-      this._resetLogin();
-    } catch (error) {
-      this._error = error.message;
-    } finally {
-      this._busy = false;
-    }
-    await this.updateComplete;
-    this.renderRoot.querySelector(this._account ? ".text-button" : "#username").focus();
+    const selector = this._account ? (everywhere ? ".sign-out-everywhere" : ".log-out") : "#username";
+    this.renderRoot.querySelector(selector).focus();
   }
 
   haxHooks() {
