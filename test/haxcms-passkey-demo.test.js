@@ -230,6 +230,14 @@ describe("HaxcmsPasskeyDemo test", () => {
     await waitUntil(() => root.querySelector(".passkey-row"));
     expect(root.querySelector("h1").textContent.trim()).to.equal("Account security");
     expect(root.querySelector(".passkey-row strong").textContent).to.equal("Passkey");
+    const credentialDetails = root.querySelector(".passkeys details");
+    const credentialSummary = credentialDetails.querySelector("summary");
+    credentialSummary.focus();
+    expect(getComputedStyle(credentialSummary).backgroundColor).to.equal("rgba(0, 0, 0, 0)");
+    credentialSummary.click();
+    credentialSummary.blur();
+    expect(credentialDetails.open).to.equal(true);
+    expect(getComputedStyle(credentialSummary).backgroundColor).to.equal("rgba(0, 0, 0, 0)");
     const renameButton = root.querySelector(".rename-passkey");
     expect(renameButton.getAttribute("aria-label")).to.equal("Rename passkey");
     expect(renameButton.querySelector("simple-icon-lite").src).to.include("/icons/edit.svg");
