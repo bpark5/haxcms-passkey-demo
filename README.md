@@ -52,6 +52,26 @@ Choosing **Next** always brings up the same password screen and, in browsers wit
 
 If you need a software authenticator, open Chrome DevTools' **WebAuthn** panel and add a CTAP2 virtual authenticator. Enable resident keys, user verification, and automatic user presence. Leave the virtual authenticator disabled to demo your device's passkey prompt.
 
+## Recover a lost passkey
+
+1. In **Account security**, choose **Set up recovery email**. Confirm with an enrolled passkey, or with your password if you have no passkeys yet. Enter the code to verify the email address.
+2. If you lose access to a passkey, sign in with your password. In **Account security**, choose **Can’t use your passkey?**, confirm your password, and request a code.
+3. Enter the code and choose **Add a replacement passkey**. Complete the browser prompt. Enrollment revokes old sessions. The existing passkey entries stay available in **Account security**, where you can remove the lost one.
+
+Set up recovery before you lose access to all enrolled passkeys. The demo saves one verified address per account. It does not provide a password reset or a way to replace that address.
+
+Each code expires after ten minutes and is tied to the requesting session and purpose. An incorrect attempt consumes the code. Request a new code to try again. The demo allows up to three code requests per account and ten per client address per ten minutes.
+
+With `npm start` or Vercel Dev, the terminal prints the email code by default so you can try the flow without an email provider. To send real email locally or on Vercel, set these server environment variables. Hosted recovery is unavailable until all three are set.
+
+| Variable | Value |
+| --- | --- |
+| `RESEND_API_KEY` | Resend API key with permission to send email |
+| `PASSKEY_RECOVERY_FROM` | Sender address on your verified Resend domain |
+| `PASSKEY_RECOVERY_SECRET` | Random secret with at least 32 characters, shared by all instances |
+
+[Resend email API](https://resend.com/docs/api-reference/emails/send-email)
+
 ## What the backend stores
 
 Password and passkey sign-ins issue an HTTP-only, same-site session cookie. On Vercel it also requires HTTPS. The server stores SHA-256 digests of session tokens. A successful enrollment or removal invalidates all previous sessions for the account and gives the current browser a new eight-hour session. Renaming a passkey only changes its display name. **Log out** ends the current session. When updating an older hosted demo, users sign in again. The previous Redis session keys expire on their original TTL. Existing self-service accounts keep their credentials. Passkeys from the retired shared account remain separate from new accounts, including a new account named `admin`.
@@ -64,7 +84,7 @@ The demo allows 30 password sign-in attempts per client address and 12 per norma
 
 The local server holds sessions, challenges, and rate limits in memory and persists accounts and credentials in `.passkey-data/accounts.json`. It blocks browser requests for that directory. On Vercel, Redis shares state and rate limits across function instances. It consumes challenges atomically and commits passkey changes and session revocation together.
 
-Both stores persist a salted scrypt password hash for each created account and a random WebAuthn user handle. Each account’s passkeys include the credential ID, base64url-encoded COSE public key, signature counter, transports, enrollment timestamp, and optional display name. The private key stays with the passkey provider.
+Both stores persist a salted scrypt password hash for each created account, a random WebAuthn user handle, and a verified recovery email if the user sets one up. Pending email codes are stored as keyed digests. Each account’s passkeys include the credential ID, base64url-encoded COSE public key, signature counter, transports, enrollment timestamp, and optional display name. The private key stays with the passkey provider.
 
 ## Porting to HAXCMS core
 

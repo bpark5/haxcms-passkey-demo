@@ -11,6 +11,10 @@ const createSessionAtGeneration = `
   redis.call('PSETEX', KEYS[1], ARGV[2], generation)
   return 1
 `;
+const saveRecoveryEmail = activeSession + `
+  if redis.call('SET', KEYS[3], ARGV[1], 'NX') then return 1 end
+  return 0
+`;
 const saveChallengeWithSession = activeSession + `
   redis.call('PSETEX', KEYS[3], ARGV[1], ARGV[2])
   return 1
@@ -98,6 +102,7 @@ function createRedisClient(url, token, fetchImpl) {
 export function createRedisPasskeyState({ url, token, hostname, accountId, fetchImpl = globalThis.fetch }) {
   const prefix = `haxcms-passkey:v1:${hostname}:${accountId}`;
   const passwordKey = prefix + ":password";
+  const recoveryEmailKey = prefix + ":recovery-email";
   const userHandleKey = prefix + ":user-handle";
   const credentialsKey = prefix + ":passkeys";
   const generationKey = prefix + ":session-generation";
@@ -125,6 +130,12 @@ export function createRedisPasskeyState({ url, token, hostname, accountId, fetch
     },
     async createAccount(password) {
       return (await redis("SET", passwordKey, JSON.stringify(password), "NX")) === "OK";
+    },
+    recoveryEmail: () => redis("GET", recoveryEmailKey),
+    async setRecoveryEmail(digest, email) {
+      const saved = await sessionCommand(saveRecoveryEmail, digest, [recoveryEmailKey], email);
+      if (saved === -1) return "expired";
+      return saved === 1 ? "saved" : "exists";
     },
     async account({ createHandle = true } = {}) {
       const [userHandle, values] = await Promise.all([
@@ -154,7 +165,8 @@ export function createRedisPasskeyState({ url, token, hostname, accountId, fetch
     createSession: async (digest, lifetime, generation) =>
       (await sessionCommand(createSessionAtGeneration, digest, [], generation, lifetime)) === 1,
     async deleteSession(digest) {
-      await redis("DEL", sessionKey(digest), challengeKey(digest, "registration"), challengeKey(digest, "verification"));
+      await redis("DEL", sessionKey(digest),
+        ...["registration", "verification", "recovery-email", "recover-passkey"].map(kind => challengeKey(digest, kind)));
     },
     async saveChallenge(digest, kind, challenge, lifetime) {
       return (await sessionCommand(saveChallengeWithSession, digest, [challengeKey(digest, kind)],

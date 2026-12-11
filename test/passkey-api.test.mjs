@@ -329,6 +329,11 @@ function redisDouble(now = Date.now) {
     assert.match(script, /GET.*KEYS\[1\].*~= generation/);
     if (get(session) !== generation) return -1;
     if (script.includes("GETDEL")) return consume(target);
+    if (script.includes("'NX'")) {
+      if (get(target)) return 0;
+      set(target, field);
+      return 1;
+    }
 
     if (keyCount >= 3 && target.endsWith(":passkeys")) {
       const hash = hashes.get(target) || new Map();
@@ -808,6 +813,73 @@ for (const backend of ["local", "hosted"]) {
     }
   });
 
+  test(`${backend}: a verified recovery email can authorize a replacement passkey`, async t => {
+    const messages = [];
+    const { request, originUrl, advance } = await securityHarness(t, backend, messages);
+    const { password } = credentials;
+    const email = "owner@example.com";
+    const post = (path, cookie, body) => request(path, { method: "POST", cookie, body });
+    const signup = await post("/signup", undefined, credentials);
+    const initial = signup.cookie;
+    assert.equal(signup.body.account.recoveryEmailVerified, false);
+    assert.equal((await post("/recovery/passkey", initial, { password })).status, 403);
+
+    const options = await post("/passkeys/options", initial, { password });
+    const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const original = registrationResponse(options.body, originUrl, keys);
+    const enrolled = await post("/passkeys", initial, original);
+    assert.equal(enrolled.status, 201);
+    const active = enrolled.cookie;
+    assert.equal((await post("/recovery/email", active, { email, password })).status, 403);
+    assert.equal(messages.length, 0);
+
+    const proveEmail = async () => {
+      const stepUp = await post("/passkeys/verification/options", active, { action: "recovery-email", email });
+      assert.equal(stepUp.status, 200);
+      return assertion(stepUp.body, original.id, options.body.user.id, keys.privateKey, originUrl);
+    };
+    assert.equal((await post("/recovery/email", active, {
+      email: "other@example.net", assertion: await proveEmail(),
+    })).status, 403);
+    assert.equal(messages.length, 0);
+    const emailSetup = await post("/recovery/email", active, { email, assertion: await proveEmail() });
+    assert.equal(emailSetup.status, 200);
+    assert.deepEqual(emailSetup.body, { sent: true });
+    assert.equal(messages[0].email, email);
+    assert.match(messages[0].code, /^\d{6}$/);
+    const verified = await post("/recovery/email/verify", active, { code: messages[0].code });
+    assert.equal(verified.status, 200);
+    assert.ok(verified.body.account.recoveryEmailVerified);
+    assert.equal((await post("/recovery/email/verify", active, { code: messages[0].code })).status, 403);
+    assert.equal((await post("/recovery/email", active, { email: "other@example.net", password })).status, 409);
+
+    const other = (await post("/session", undefined, credentials)).cookie;
+    assert.equal((await post("/recovery/passkey", active, { password: "wrong" })).status, 403);
+    assert.equal((await post("/passkeys/options", active, { password })).status, 403);
+    assert.equal((await post("/recovery/passkey", active, { password, email: "other@example.net" })).status, 200);
+    assert.equal(messages[1].email, email);
+    const code = messages[1].code;
+    assert.equal((await post("/recovery/passkey/options", other, { code })).status, 403);
+    assert.equal((await post("/recovery/email/verify", active, { code })).status, 403);
+    const invalid = code === "000000" ? "000001" : "000000";
+    assert.equal((await post("/recovery/passkey/options", active, { code: invalid })).status, 403);
+    assert.equal((await post("/recovery/passkey/options", active, { code })).status, 403);
+
+    assert.equal((await post("/recovery/passkey", active, { password })).status, 200);
+    advance(600_001);
+    assert.equal((await post("/recovery/passkey/options", active, { code: messages[2].code })).status, 403);
+    assert.equal((await post("/recovery/passkey", active, { password })).status, 200);
+    const replacementCode = messages[3].code;
+    const replacementOptions = await post("/recovery/passkey/options", active, { code: replacementCode });
+    assert.equal(replacementOptions.status, 200);
+    assert.equal((await post("/recovery/passkey/options", active, { code: replacementCode })).status, 403);
+    const replacement = registrationResponse(replacementOptions.body, originUrl);
+    const recovered = await post("/passkeys", active, replacement);
+    assert.equal(recovered.status, 201);
+    assert.deepEqual(recovered.body.account.passkeys.map(item => item.credentialId), [original.id, replacement.id]);
+    assert.deepEqual((await request("/session", { cookie: other })).body, { account: null });
+  });
+
   test(`${backend}: signup, password login, and passkey options have independent expiring limits`, async t => {
     const { request, advance } = await securityHarness(t, backend);
     const signup = index => request("/signup", {
@@ -840,14 +912,17 @@ for (const backend of ["local", "hosted"]) {
   });
 }
 
-async function securityHarness(t, backend) {
+async function securityHarness(t, backend, messages) {
   let time = Date.now();
   const now = () => time;
   const advance = ms => { time += ms; };
   if (backend === "local") {
     const directory = await mkdtemp(join(tmpdir(), "haxcms-security-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
-    const api = createPasskeyApi({ directory, now, pathPrefix: "/local-demo-api" });
+    const api = createPasskeyApi({
+      directory, now, pathPrefix: "/local-demo-api",
+      sendRecoveryCode: messages && ((email, code) => messages.push({ email, code })),
+    });
     return { advance, originUrl: origin, request: (path, options) => call(api, "/local-demo-api" + path, options) };
   }
 
@@ -857,12 +932,31 @@ async function securityHarness(t, backend) {
     PASSKEY_ORIGIN: originUrl,
     UPSTASH_REDIS_REST_URL: "https://redis.example.com",
     UPSTASH_REDIS_REST_TOKEN: "test-token",
+    ...(messages ? {
+      RESEND_API_KEY: "resend-test-key",
+      PASSKEY_RECOVERY_FROM: "recovery@example.com",
+      PASSKEY_RECOVERY_SECRET: "test-only-recovery-secret-with-more-than-32-characters",
+    } : {}),
+  };
+  const fetchImpl = (url, options) => {
+    if (messages && url === "https://api.resend.com/emails") {
+      assert.equal(options.headers.Authorization, "Bearer resend-test-key");
+      const mail = JSON.parse(options.body);
+      assert.equal(mail.from, env.PASSKEY_RECOVERY_FROM);
+      messages.push({ email: mail.to[0], code: mail.text.match(/\b\d{6}\b/)[0] });
+      return Response.json({ id: "message" });
+    }
+    return redis(url, options);
   };
   const rewrites = {
     "/passkeys/verification/options": "/api/passkeys?route=verify-options",
+    "/recovery/email": "/api/passkeys?route=recovery-email",
+    "/recovery/email/verify": "/api/passkeys?route=recovery-email-verify",
+    "/recovery/passkey": "/api/passkeys?route=recovery-passkey",
+    "/recovery/passkey/options": "/api/passkeys?route=recovery-passkey-options",
   };
   const request = async (path, { method = "GET", cookie, attempt, body } = {}) => {
-    const handler = createVercelPasskeyHandler(env, redis);
+    const handler = createVercelPasskeyHandler(env, fetchImpl);
     const cookies = [cookie && "haxcms_passkey_session=" + cookie, attempt && "haxcms_passkey_sign_in=" + attempt];
     const endpoint = rewrites[path] || "/demo-api" + path;
     const response = await handler(new Request(originUrl + endpoint, {

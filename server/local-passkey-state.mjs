@@ -42,6 +42,11 @@ export function createLocalPasskeyStateFactory({ directory, now = Date.now } = {
       },
       createAccount: password => store.createAccount(accountId, password),
       account: () => store.account(accountId),
+      recoveryEmail: () => store.account(accountId).recoveryEmail,
+      setRecoveryEmail(digest, email) {
+        if (!currentSession(digest)) return "expired";
+        return store.setRecoveryEmail(accountId, email) ? "saved" : "exists";
+      },
       saveSignInChallenge(digest, challenge) {
         for (const [id, pending] of signInChallenges) {
           if (pending.expiresAt <= now()) signInChallenges.delete(id);

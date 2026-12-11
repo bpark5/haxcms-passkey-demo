@@ -14,6 +14,7 @@ describe("HaxcmsPasskeyDemo test", () => {
   let enrollmentProofs;
   let verificationAttempts;
   let signOuts;
+  let recoveryEmailVerified;
 
   function fill(name, value) {
     const field = element.shadowRoot.querySelector(`#${name}`);
@@ -46,6 +47,9 @@ describe("HaxcmsPasskeyDemo test", () => {
     enrollmentProofs = [];
     verificationAttempts = [];
     signOuts = [];
+    recoveryEmailVerified = undefined;
+    const account = () => ({ username: "casey", passkeys: savedPasskeys,
+      ...(recoveryEmailVerified === undefined ? {} : { recoveryEmailVerified }) });
     fetch = globalThis.fetch;
     globalThis.fetch = (url, options) => {
       if (url === "/local-demo-api/passkey-sign-in/options") {
@@ -54,7 +58,7 @@ describe("HaxcmsPasskeyDemo test", () => {
       }
       if (url === "/local-demo-api/passkey-sign-in") {
         expect(JSON.parse(options.body).id).to.equal("Y2FzZXk");
-        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+        return Promise.resolve(Response.json({ account: account() }));
       }
       if (url === "/local-demo-api/signup") {
         const { username, password } = JSON.parse(options.body);
@@ -71,7 +75,23 @@ describe("HaxcmsPasskeyDemo test", () => {
           challenge: "dGVzdA", rpId: "localhost", allowCredentials: [{ id: savedPasskeys[0].credentialId }],
         }));
       }
-      if (url === "/local-demo-api/passkeys/options") {
+      if (url === "/local-demo-api/recovery/email") {
+        const { email, assertion } = JSON.parse(options.body);
+        expect(email).to.equal("casey@example.com");
+        expect(assertion.id).to.equal("Y2FzZXk");
+        return Promise.resolve(Response.json({ sent: true }));
+      }
+      if (url === "/local-demo-api/recovery/email/verify") {
+        expect(JSON.parse(options.body).code).to.equal("123456");
+        recoveryEmailVerified = true;
+        return Promise.resolve(Response.json({ account: account() }));
+      }
+      if (url === "/local-demo-api/recovery/passkey") {
+        expect(JSON.parse(options.body)).to.deep.equal({ password: "casey-example-password" });
+        return Promise.resolve(Response.json({ sent: true }));
+      }
+      if (url === "/local-demo-api/passkeys/options" || url === "/local-demo-api/recovery/passkey/options") {
+        if (url.includes("/recovery/")) expect(JSON.parse(options.body).code).to.equal("654321");
         enrollmentProofs.push(JSON.parse(options.body));
         return Promise.resolve(Response.json({
           challenge: "dGVzdA", rp: { id: "localhost", name: "Test" },
@@ -82,19 +102,19 @@ describe("HaxcmsPasskeyDemo test", () => {
       if (url === "/local-demo-api/passkeys" && options.method === "POST") {
         const response = JSON.parse(options.body);
         savedPasskeys.push({ credentialId: response.id, createdAt: "2026-12-01T00:00:00.000Z" });
-        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+        return Promise.resolve(Response.json({ account: account() }));
       }
       if (url === "/local-demo-api/passkeys" && options.method === "DELETE") {
         const { credentialId, password } = JSON.parse(options.body);
         expect(password).to.equal("casey-example-password");
         deletedPasskeys.push(credentialId);
         savedPasskeys = savedPasskeys.filter(item => item.credentialId !== credentialId);
-        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+        return Promise.resolve(Response.json({ account: account() }));
       }
       if (url === "/local-demo-api/passkeys" && options.method === "PATCH") {
         const { credentialId, name } = JSON.parse(options.body);
         savedPasskeys = savedPasskeys.map(item => item.credentialId === credentialId ? { ...item, name } : item);
-        return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+        return Promise.resolve(Response.json({ account: account() }));
       }
       if (options.method === "DELETE" && url === "/local-demo-api/session") {
         signOuts.push(url);
@@ -107,7 +127,7 @@ describe("HaxcmsPasskeyDemo test", () => {
       if (attempt.username !== "casey" || attempt.password !== "casey-example-password") {
         return Promise.resolve(Response.json({ message: "Username or password was incorrect." }, { status: 401 }));
       }
-      return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
+      return Promise.resolve(Response.json({ account: account() }));
     };
     element = await fixture(html`<haxcms-passkey-demo></haxcms-passkey-demo>`);
     await waitUntil(() => element._ready);
@@ -405,6 +425,61 @@ describe("HaxcmsPasskeyDemo test", () => {
       await waitUntil(() => root.querySelectorAll(".passkey-row").length === 2);
       expect(enrollmentProofs[1].assertion.id).to.equal("Y2FzZXk");
       expect(verificationAttempts).to.deep.equal([{ action: "add" }, { action: "add" }]);
+    } finally {
+      credentials.get = originalGet;
+      credentials.create = originalCreate;
+    }
+  });
+
+  it("verifies a recovery email and guides a user through enrolling a replacement passkey", async () => {
+    const root = element.shadowRoot;
+    recoveryEmailVerified = false;
+    savedPasskeys = [{ credentialId: "Y2FzZXk", createdAt: "2026-12-01T00:00:00.000Z" }];
+    const credentials = globalThis.navigator.credentials;
+    const originalGet = credentials.get;
+    const originalCreate = credentials.create;
+    credentials.get = async () => mockAssertion();
+    credentials.create = async () => {
+      const buffer = new Uint8Array([1]).buffer;
+      return {
+        id: "c2Vjb25k", rawId: buffer, type: "public-key",
+        response: { clientDataJSON: buffer, attestationObject: buffer },
+        getClientExtensionResults: () => ({}),
+      };
+    };
+    const action = text => [...root.querySelectorAll(".account-actions button")]
+      .find(button => button.textContent.trim() === text);
+    try {
+      fill("username", "casey");
+      await submit();
+      await waitUntil(() => root.querySelector("#password"));
+      fill("password", "casey-example-password");
+      await submit();
+      await waitUntil(() => action("Set up recovery email"));
+
+      const verification = root.querySelector(".verification-dialog");
+      const codeDialog = root.querySelector(".recovery-code-dialog");
+      action("Set up recovery email").click();
+      await waitUntil(() => verification.open);
+      fill("recovery-email", "casey@example.com");
+      verification.querySelector(".verify-passkey").click();
+      await waitUntil(() => codeDialog.open);
+      expect(verificationAttempts).to.deep.equal([{ action: "recovery-email", email: "casey@example.com" }]);
+      fill("recovery-code", "123456");
+      codeDialog.querySelector('button[type="submit"]').click();
+
+      await waitUntil(() => action("Can’t use your passkey?"));
+      action("Can’t use your passkey?").click();
+      await waitUntil(() => verification.open);
+      fill("confirmation-password", "casey-example-password");
+      verification.querySelector('button[type="submit"]').click();
+      await waitUntil(() => codeDialog.open);
+      fill("recovery-code", "654321");
+      const recover = codeDialog.querySelector('button[type="submit"]');
+      expect(recover.textContent.trim()).to.equal("Add a replacement passkey");
+      recover.click();
+      await waitUntil(() => root.querySelectorAll(".passkey-row").length === 2);
+      expect(enrollmentProofs).to.deep.equal([{ code: "654321" }]);
     } finally {
       credentials.get = originalGet;
       credentials.create = originalCreate;

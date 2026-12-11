@@ -66,6 +66,13 @@ export function openPasskeyStore(directory) {
     account(id) {
       return accounts[id];
     },
+    setRecoveryEmail(id, recoveryEmail) {
+      if (accounts[id].recoveryEmail) return false;
+      const updated = { ...accounts, [id]: { ...accounts[id], recoveryEmail } };
+      write(updated);
+      accounts = updated;
+      return true;
+    },
     updateCounter(id, credential, counter) {
       const account = accounts[id];
       const index = account.passkeys.findIndex(item => item.credentialId === credential.credentialId);

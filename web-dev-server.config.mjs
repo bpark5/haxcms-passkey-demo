@@ -1,4 +1,5 @@
 import { createPasskeyApi } from "./server/passkey-api.mjs";
+import { createRecoveryMailer } from "./server/recovery-mail.mjs";
 import { parseOrigin, relyingPartyID } from "./server/webauthn-config.mjs";
 
 // Vercel Dev forwards requests from its public localhost port to another local port.
@@ -17,7 +18,11 @@ export default {
   watch: true,
   dedupe: true,
   // Vercel Dev reserves /demo-api for the rewrites to its hosted function.
-  middleware: [createPasskeyApi({ pathPrefix: "/local-demo-api", origin: origin && origin.origin, rpID })],
+  middleware: [createPasskeyApi({
+    pathPrefix: "/local-demo-api", origin: origin && origin.origin, rpID,
+    sendRecoveryCode: (_email, code) => console.log(`Demo recovery code: ${code}`),
+    ...createRecoveryMailer(process.env),
+  })],
   nodeResolve: {
     exportConditions: ["browser", "development"],
   },

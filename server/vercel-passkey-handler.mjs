@@ -1,11 +1,14 @@
 import { isIP } from "node:net";
 import { apiPath, createPasskeyApi } from "./passkey-api.mjs";
 import { createRedisPasskeyState, createRedisRateLimiter } from "./redis-passkey-state.mjs";
+import { createRecoveryMailer } from "./recovery-mail.mjs";
 import { parseOrigin, relyingPartyID } from "./webauthn-config.mjs";
 
 const routes = {
   session: "/session", signup: "/signup", options: "/passkeys/options", register: "/passkeys",
   "verify-options": "/passkeys/verification/options",
+  "recovery-email": "/recovery/email", "recovery-email-verify": "/recovery/email/verify",
+  "recovery-passkey": "/recovery/passkey", "recovery-passkey-options": "/recovery/passkey/options",
   "sign-in-options": "/passkey-sign-in/options", "sign-in": "/passkey-sign-in",
 };
 
@@ -27,6 +30,7 @@ export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
   const redisURL = parseOrigin(upstashConfigured ? env.UPSTASH_REDIS_REST_URL : env.KV_REST_API_URL);
   const redisToken = upstashConfigured ? env.UPSTASH_REDIS_REST_TOKEN : env.KV_REST_API_TOKEN;
   const handlers = new Map();
+  const recoveryMailer = createRecoveryMailer(env, fetchImpl);
 
   return async request => {
     const url = new URL(request.url);
@@ -48,6 +52,7 @@ export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
 
     if (!handlers.has(url.origin)) {
       handlers.set(url.origin, createPasskeyApi({
+        ...recoveryMailer,
         origin: url.origin,
         rpID: origins.get(url.origin),
         clientAddress: context => {

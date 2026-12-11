@@ -110,6 +110,15 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       verifyPasskey: "Verify with a passkey",
       verifyEnrolledPasskey: "Use an enrolled passkey to continue.",
       verifyRemoval: "Confirm your password or use an enrolled passkey.",
+      setRecoveryEmail: "Set up recovery email",
+      recoveryEmail: "Recovery email",
+      recoveryEmailVerified: "Recovery email verified.",
+      recoverPasskey: "Can’t use your passkey?",
+      sendRecoveryCode: "Send code",
+      recoveryCode: "Email code",
+      enterRecoveryCode: "Enter the six-digit code we sent to your email.",
+      verifyRecoveryCode: "Verify email",
+      enrollReplacement: "Add a replacement passkey",
       passkeyPrompt: "Follow the prompt from your browser or device.",
       passkeyAdded: "Passkey added to this account.",
       renamePasskey: "Rename passkey",
@@ -170,6 +179,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
             ${this._error ? html`<p class="error-message" role="alert">${this._error}</p>` : ""}
             ${account ? (this._offerPasskey ? this._renderEnrollmentOffer() : this._renderAccount(account)) : this._renderLogin()}
             ${account ? this._renderPasskeyVerification(account) : ""}
+            ${account && Object.hasOwn(account, "recoveryEmailVerified") ? this._renderRecoveryCode() : ""}
             <p class="welcome notice" role="status">${this._notice}</p>
           </div>
         </main>
@@ -296,6 +306,14 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       <div class="account-actions">
         ${this._renderAddPasskeyButton()}
         ${!this._supported ? html`<p class="welcome">${this.t.passkeysUnsupported}</p>` : ""}
+        ${Object.hasOwn(account, "recoveryEmailVerified") && !account.recoveryEmailVerified ? html`
+          <button class="hax-ui-btn ghost" type="button" ?disabled=${this._busy || (!this._supported && account.passkeys.length > 0)}
+            @click=${this._openRecoveryEmail}>${this.t.setRecoveryEmail}</button>
+        ` : ""}
+        ${account.recoveryEmailVerified && account.passkeys.length && this._supported ? html`
+          <button class="hax-ui-btn ghost" type="button" ?disabled=${this._busy}
+            @click=${this._openPasskeyRecovery}>${this.t.recoverPasskey}</button>
+        ` : ""}
         <div class="log-out-row">
           <button class="hax-ui-btn ghost log-out" type="button" ?disabled=${this._busy}
             @click=${this._signOut}>
@@ -323,20 +341,28 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
 
   _renderPasskeyVerification(account) {
     const remove = this._passkeyAction === "remove";
+    const setup = this._passkeyAction === "recovery-email";
+    const recover = this._passkeyAction === "recover-passkey";
     const count = account.passkeys.length;
-    const password = remove || !count;
-    const passkey = this._supported && (remove ? count > 1 : count > 0);
+    const password = recover || remove || !count;
+    const passkey = !recover && this._supported && (remove ? count > 1 : count > 0);
+    const title = setup ? this.t.setRecoveryEmail : recover ? this.t.enrollReplacement :
+      remove ? this.t.deletePasskey : this.t.addPasskey;
     return html`
       <dialog class="passkey-dialog verification-dialog ${remove ? "delete-passkey-dialog" : ""}"
         aria-labelledby="verification-title" aria-describedby="verification-detail"
         @close=${this._clearConfirmationPassword}>
-        <h2 id="verification-title">${remove ? this.t.deletePasskey : this.t.addPasskey}</h2>
+        <h2 id="verification-title">${title}</h2>
         <p id="verification-detail">
           ${remove ? this.t.deletePasskeyConfirm : ""}
           ${password && passkey ? this.t.verifyRemoval :
             password ? this.t.confirmPassword + "." : this.t.verifyEnrolledPasskey}
         </p>
         <form @submit=${this._confirmWithPassword} @keydown=${this._submitOnEnter}>
+          ${setup ? html`<div class="field">
+            <simple-fields-field id="recovery-email" type="email" autocomplete="email"
+              label=${this.t.recoveryEmail} placeholder=${this.t.recoveryEmail}></simple-fields-field>
+          </div>` : ""}
           ${password ? html`<div class="field">
             <simple-fields-field id="confirmation-password" type="password"
               label=${this.t.confirmPassword} autocomplete="current-password"></simple-fields-field>
@@ -346,10 +372,31 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
               @click=${this._cancelVerification}>${this.t.cancel}</button>
             ${password ? html`<button class=${remove ? "hax-ui-btn danger" : "hax-ui-btn"} type="submit">
               ${remove ? html`<simple-icon-lite src=${icons.delete} aria-hidden="true"></simple-icon-lite>${this.t.deletePasskey}`
-                : this.t.addPasskey}
+                : setup || recover ? this.t.sendRecoveryCode : this.t.addPasskey}
             </button>` : ""}
             ${passkey ? html`<button class="hax-ui-btn primary verify-passkey" type="button"
               @click=${this._confirmWithPasskey}>${this.t.verifyPasskey}</button>` : ""}
+          </div>
+        </form>
+      </dialog>
+    `;
+  }
+
+  _renderRecoveryCode() {
+    const setup = this._passkeyAction === "recovery-email";
+    const title = setup ? this.t.verifyRecoveryCode : this.t.enrollReplacement;
+    return html`
+      <dialog class="passkey-dialog recovery-code-dialog" aria-labelledby="recovery-code-title">
+        <h2 id="recovery-code-title">${title}</h2>
+        <p>${this.t.enterRecoveryCode}</p>
+        <form @submit=${this._completeRecovery} @keydown=${this._submitOnEnter}>
+          <div class="field">
+            <simple-fields-field id="recovery-code" autocomplete="one-time-code" .maxlength=${6}
+              label=${this.t.recoveryCode} placeholder=${this.t.recoveryCode}></simple-fields-field>
+          </div>
+          <div class="passkey-dialog-actions">
+            <button class="hax-ui-btn" type="button" @click=${this._cancelVerification}>${this.t.cancel}</button>
+            <button class="hax-ui-btn primary" type="submit">${title}</button>
           </div>
         </form>
       </dialog>
@@ -508,6 +555,14 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     return this._openPasskeyVerification("remove", event.currentTarget);
   }
 
+  _openRecoveryEmail(event) {
+    return this._openPasskeyVerification("recovery-email", event.currentTarget);
+  }
+
+  _openPasskeyRecovery(event) {
+    return this._openPasskeyVerification("recover-passkey", event.currentTarget);
+  }
+
   async _openPasskeyVerification(action, button) {
     if (this._busy || !this._account) return;
     this._passkeyAction = action;
@@ -546,6 +601,12 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     const action = this._passkeyAction;
     const button = this._passkeyActionButton;
     const credentialId = button.dataset.credentialId;
+    const emailField = this.renderRoot.querySelector("#recovery-email");
+    const email = emailField && (emailField.value || "").trim();
+    if (emailField && !email) {
+      emailField.focus();
+      return;
+    }
     this._clearConfirmationPassword();
     this.renderRoot.querySelector(".verification-dialog").close();
     this._busy = true;
@@ -554,18 +615,25 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     let changed = false;
     try {
       if (!proof) {
-        const optionsJSON = await this._request("/passkeys/verification/options", "POST", { action, credentialId });
+        const optionsJSON = await this._request("/passkeys/verification/options", "POST", {
+          action, credentialId, email: email || undefined,
+        });
         this._notice = this.t.passkeyPrompt;
         proof = { assertion: await startAuthentication({ optionsJSON }) };
       }
+      if (action === "recovery-email" || action === "recover-passkey") {
+        const path = action === "recovery-email" ? "/recovery/email" : "/recovery/passkey";
+        await this._request(path, "POST", { ...proof, email: email || undefined });
+        const dialog = this.renderRoot.querySelector(".recovery-code-dialog");
+        const field = dialog.querySelector("#recovery-code");
+        field.value = "";
+        this._notice = "";
+        dialog.showModal();
+        field.focus();
+        return;
+      }
       if (action === "add") {
-        const optionsJSON = await this._request("/passkeys/options", "POST", proof);
-        this._notice = this.t.passkeyPrompt;
-        const response = await startRegistration({ optionsJSON });
-        const { account } = await this._request("/passkeys", "POST", response);
-        this._account = account;
-        this._offerPasskey = false;
-        this._notice = this.t.passkeyAdded;
+        await this._registerPasskey("/passkeys/options", proof);
       } else {
         const { account } = await this._request("/passkeys", "DELETE", { credentialId, ...proof });
         this._account = account;
@@ -581,6 +649,51 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     }
     await this.updateComplete;
     const target = this._account ? (changed ? this.renderRoot.querySelector("h1") : button)
+      : this.renderRoot.querySelector("#username");
+    target.focus();
+  }
+
+  async _registerPasskey(path, proof) {
+    const optionsJSON = await this._request(path, "POST", proof);
+    this._notice = this.t.passkeyPrompt;
+    const response = await startRegistration({ optionsJSON });
+    const { account } = await this._request("/passkeys", "POST", response);
+    this._account = account;
+    this._offerPasskey = false;
+    this._notice = this.t.passkeyAdded;
+  }
+
+  async _completeRecovery(event) {
+    event.preventDefault();
+    if (this._busy || !this._account) return;
+    const field = this.renderRoot.querySelector("#recovery-code");
+    const code = (field.value || "").trim();
+    if (!/^\d{6}$/.test(code)) {
+      field.focus();
+      return;
+    }
+    const setup = this._passkeyAction === "recovery-email";
+    field.value = "";
+    this.renderRoot.querySelector(".recovery-code-dialog").close();
+    this._busy = true;
+    this._error = "";
+    try {
+      if (setup) {
+        const { account } = await this._request("/recovery/email/verify", "POST", { code });
+        this._account = account;
+        this._notice = this.t.recoveryEmailVerified;
+      } else {
+        await this._registerPasskey("/recovery/passkey/options", { code });
+      }
+    } catch (error) {
+      this._notice = "";
+      if (error.status === 401) this._handleExpiredSession();
+      else this._error = this._passkeyError(error);
+    } finally {
+      this._busy = false;
+    }
+    await this.updateComplete;
+    const target = this._account ? (this._error ? this._passkeyActionButton : this.renderRoot.querySelector("h1"))
       : this.renderRoot.querySelector("#username");
     target.focus();
   }
