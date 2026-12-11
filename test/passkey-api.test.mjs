@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, scryptSync, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,17 +12,19 @@ import { createVercelPasskeyHandler } from "../server/vercel-passkey-handler.mjs
 const origin = "http://localhost:8000";
 const credentials = { username: "casey", password: "casey-example-password" };
 
-async function call(api, path, { method = "GET", cookie, attempt, body, requestOrigin = origin } = {}) {
+async function call(api, path, { method = "GET", cookie, attempt, body, requestOrigin = origin, host = "localhost:8000", port = 8000 } = {}) {
   const headers = new Headers();
   let issuedCookie;
   let issuedAttempt;
+  const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
+  req.socket = { localPort: port };
   const context = {
     path,
     query: {},
     method,
     protocol: "http",
-    host: "localhost:8000",
-    req: Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []),
+    host,
+    req,
     cookies: {
       get: name => name === "haxcms_passkey_sign_in" ? attempt : cookie,
       set(name, value) {
@@ -239,6 +241,39 @@ test("a self-service account can enroll a durable passkey with a single-use sess
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("configured local origin ignores Host and existing short passwords still work", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "haxcms-legacy-password-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const salt = randomBytes(16).toString("base64url");
+  const hash = scryptSync("x", salt, 32).toString("base64url");
+  const userHandle = randomBytes(32).toString("base64url");
+  await writeFile(join(directory, "accounts.json"), JSON.stringify({
+    version: 1, accounts: { "user:legacy": { password: { salt, hash }, userHandle, passkeys: [] } },
+  }));
+
+  const proxyOrigin = "http://localhost:8765";
+  const api = createPasskeyApi({ directory, origin: proxyOrigin, pathPrefix: "/local-demo-api" });
+  const body = { username: "legacy", password: "x" };
+  const proxyRequest = { method: "POST", host: "upstream.example.net:3000", port: 3000 };
+  const accepted = await call(api, "/local-demo-api/session", { ...proxyRequest, body, requestOrigin: proxyOrigin });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.account.username, "legacy");
+  assert.equal((await call(api, "/local-demo-api/session", { ...proxyRequest, body })).status, 403);
+  const enrollment = await call(api, "/local-demo-api/passkeys/options", {
+    ...proxyRequest, requestOrigin: proxyOrigin, cookie: accepted.cookie, body: { password: "x" },
+  });
+  assert.equal(enrollment.status, 200);
+  assert.equal(enrollment.body.rp.id, "localhost");
+
+  const direct = createPasskeyApi({ directory, pathPrefix: "/local-demo-api" });
+  assert.equal((await call(direct, "/local-demo-api/session", {
+    method: "POST", body, port: 8765, host: "localhost:1234", requestOrigin: proxyOrigin,
+  })).status, 200);
+  assert.equal((await call(direct, "/local-demo-api/session", {
+    method: "POST", body, port: 8765, host: "localhost:1234", requestOrigin: "http://localhost:1234",
+  })).status, 403);
 });
 
 function redisDouble(now = Date.now) {
@@ -475,9 +510,49 @@ test("Vercel accepts the production domain and persists sessions and enrollments
   assert.deepEqual((await reloaded.json()).account.passkeys, []);
 });
 
+test("hosted WebAuthn uses the configured origin and RP ID for registration and sign-in", async () => {
+  const hostedOrigin = "https://login.example.com";
+  const env = {
+    PASSKEY_ORIGIN: hostedOrigin, PASSKEY_RP_ID: "example.com",
+    UPSTASH_REDIS_REST_URL: "https://redis.example.com", UPSTASH_REDIS_REST_TOKEN: "test-token",
+  };
+  const redis = redisDouble();
+  const request = (route, body, cookie, config = env, urlOrigin = hostedOrigin) =>
+    createVercelPasskeyHandler(config, redis)(new Request(`${urlOrigin}/api/passkeys?route=${route}`, {
+      method: "POST",
+      headers: { Origin: hostedOrigin, "Content-Type": "application/json", Cookie: cookie || "" },
+      body: JSON.stringify(body),
+    }));
+  const cookieFrom = response => response.headers.getSetCookie()[0].split(";")[0];
+
+  assert.equal((await request("sign-in-options", credentials, undefined, {
+    ...env, PASSKEY_RP_ID: "other.example.net",
+  })).status, 503);
+  assert.equal((await request("sign-in-options", credentials, undefined, env, "https://other.example.com")).status, 403);
+
+  const signup = await request("signup", credentials);
+  assert.equal(signup.status, 201);
+  const cookie = cookieFrom(signup);
+  const getRegistration = async () => (await request("options", { password: credentials.password }, cookie)).json();
+  const wrongRP = await getRegistration();
+  wrongRP.rp.id = "login.example.com";
+  assert.equal((await request("register", registrationResponse(wrongRP, hostedOrigin), cookie)).status, 400);
+
+  const options = await getRegistration();
+  assert.equal(options.rp.id, "example.com");
+  const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const credential = registrationResponse(options, hostedOrigin, keys);
+  assert.equal((await request("register", credential, cookie)).status, 201);
+  const prompt = await request("sign-in-options", { username: credentials.username });
+  const signIn = await prompt.json();
+  assert.equal(signIn.rpId, "example.com");
+  const proof = assertion(signIn, credential.id, options.user.id, keys.privateKey, hostedOrigin);
+  assert.equal((await request("sign-in", proof, cookieFrom(prompt))).status, 200);
+});
+
 async function verifySelfServiceAccounts(start, originUrl) {
   let request = start();
-  const chris = { username: "Chris", password: "c123" };
+  const chris = { username: "Chris", password: "cp" };
   const robin = { username: "robin", password: "robin-demo-password" };
   const signup = body => request("/signup", { method: "POST", body });
   const enroll = async (cookie, keys, password) => {
@@ -491,6 +566,8 @@ async function verifySelfServiceAccounts(start, originUrl) {
   const signInOptions = username => request("/passkey-sign-in/options", { method: "POST", body: { username } });
   assert.equal((await signup({ ...chris, username: "../chris" })).status, 400);
   assert.equal((await signup({ ...chris, password: "" })).status, 400);
+  assert.equal((await signup({ ...chris, password: "x" })).status, 400);
+  assert.equal((await signup({ ...chris, password: "  " })).status, 400);
   assert.equal((await signup({ ...chris, password: "x".repeat(129) })).status, 400);
   const results = await Promise.all([signup(chris), signup({ ...chris, username: "chris" })]);
   assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
@@ -546,7 +623,7 @@ test("local self-service accounts isolate credentials across a restart", async (
       return (path, options) => call(api, "/local-demo-api" + path, options);
     }, origin);
     const data = await readFile(join(directory, "accounts.json"), "utf8");
-    assert.doesNotMatch(data, /"c123"|"robin-demo-password"/);
+    assert.doesNotMatch(data, /"cp"|"robin-demo-password"/);
     assert.ok(JSON.parse(data).accounts["user:chris"].password.hash);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -714,9 +791,9 @@ for (const backend of ["local", "hosted"]) {
 
     const remote = (await login()).cookie;
     const pendingEnrollment = await options(remote, { password });
-    const everywhere = await request("/session/everywhere", { method: "DELETE", cookie: lastRemoved.cookie });
-    assert.equal(everywhere.status, 200);
-    assert.equal(await view(lastRemoved.cookie), null);
+    const logout = await request("/session", { method: "DELETE", cookie: remote });
+    assert.equal(logout.status, 200);
+    assert.ok(await view(lastRemoved.cookie));
     assert.equal(await view(remote), null);
     assert.equal((await register(remote, registrationResponse(pendingEnrollment.body, originUrl))).status, 401);
     assert.ok(await view((await login()).cookie));
@@ -734,7 +811,7 @@ for (const backend of ["local", "hosted"]) {
   test(`${backend}: signup, password login, and passkey options have independent expiring limits`, async t => {
     const { request, advance } = await securityHarness(t, backend);
     const signup = index => request("/signup", {
-      method: "POST", body: { username: `user-${index}`, password: "demo-password" },
+      method: "POST", body: { username: `user-${index}`, password: "signup-example-password" },
     });
     const login = (username, password = "wrong") => request("/session", { method: "POST", body: { username, password } });
     const passkeyOptions = index => request("/passkey-sign-in/options", {
@@ -783,7 +860,6 @@ async function securityHarness(t, backend) {
   };
   const rewrites = {
     "/passkeys/verification/options": "/api/passkeys?route=verify-options",
-    "/session/everywhere": "/api/passkeys?route=sign-out-everywhere",
   };
   const request = async (path, { method = "GET", cookie, attempt, body } = {}) => {
     const handler = createVercelPasskeyHandler(env, redis);

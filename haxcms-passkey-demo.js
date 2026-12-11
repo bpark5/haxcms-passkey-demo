@@ -85,6 +85,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       password: "Password",
       usernamePlaceholder: "Enter your username",
       passwordPlaceholder: "Enter your password",
+      signupPasswordPlaceholder: "Use 2 to 128 characters",
       showPassword: "Show password",
       hidePassword: "Hide password",
       login: "Login",
@@ -105,8 +106,6 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       passkey: "Passkey",
       credentialId: "Credential ID",
       signOut: "Log out",
-      signOutEverywhere: "Log out everywhere",
-      signedOutEverywhere: "Logged out of all sessions.",
       confirmPassword: "Confirm your password",
       verifyPasskey: "Verify with a passkey",
       verifyEnrolledPasskey: "Use an enrolled passkey to continue.",
@@ -205,7 +204,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         ${passwordStep || signup ? html`
           <div class="field password-input">
             <simple-fields-field id="password" label=${this.t.password}
-              placeholder=${this.t.passwordPlaceholder} autocomplete=${signup ? "new-password" : "current-password"}
+              placeholder=${signup ? this.t.signupPasswordPlaceholder : this.t.passwordPlaceholder}
+              autocomplete=${signup ? "new-password" : "current-password"}
               type=${this._showPassword ? "text" : "password"}
               .value=${this._password} ?disabled=${disabled}
               @value-changed=${this._updatePassword}></simple-fields-field>
@@ -296,15 +296,11 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       <div class="account-actions">
         ${this._renderAddPasskeyButton()}
         ${!this._supported ? html`<p class="welcome">${this.t.passkeysUnsupported}</p>` : ""}
-        <div class="log-out-actions">
+        <div class="log-out-row">
           <button class="hax-ui-btn ghost log-out" type="button" ?disabled=${this._busy}
-            @click=${() => this._signOut(false)}>
+            @click=${this._signOut}>
             <simple-icon-lite src=${icons.account} aria-hidden="true"></simple-icon-lite>
             ${this.t.signOut}
-          </button>
-          <button class="hax-ui-btn ghost sign-out-everywhere" type="button" ?disabled=${this._busy}
-            @click=${this._signOutEverywhere}>
-            ${this.t.signOutEverywhere}
           </button>
         </div>
       </div>
@@ -634,20 +630,15 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     event.currentTarget.closest("dialog").close();
   }
 
-  _signOutEverywhere() {
-    return this._signOut(true);
-  }
-
-  async _signOut(everywhere) {
+  async _signOut() {
     if (this._busy) return;
     this._busy = true;
     this._notice = "";
     this._error = "";
     try {
-      await this._request(everywhere ? "/session/everywhere" : "/session", "DELETE");
+      await this._request("/session", "DELETE");
       this._account = null;
       this._resetLogin();
-      if (everywhere) this._notice = this.t.signedOutEverywhere;
     } catch (error) {
       if (error.status === 401) this._handleExpiredSession();
       else this._error = error.message;
@@ -655,7 +646,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       this._busy = false;
     }
     await this.updateComplete;
-    const selector = this._account ? (everywhere ? ".sign-out-everywhere" : ".log-out") : "#username";
+    const selector = this._account ? ".log-out" : "#username";
     this.renderRoot.querySelector(selector).focus();
   }
 

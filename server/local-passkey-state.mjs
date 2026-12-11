@@ -19,10 +19,6 @@ export function createLocalPasskeyStateFactory({ directory, now = Date.now } = {
       return undefined;
     }
 
-    function revokeSessions() {
-      generations.set(accountId, String(Number(generation()) + 1));
-    }
-
     function createSession(digest, lifetime, expectedGeneration) {
       if (expectedGeneration !== generation()) return false;
       for (const [id, session] of sessions) {
@@ -33,7 +29,7 @@ export function createLocalPasskeyStateFactory({ directory, now = Date.now } = {
     }
 
     function rotateSession(digest, replacement, lifetime) {
-      revokeSessions();
+      generations.set(accountId, String(Number(generation()) + 1));
       sessions.delete(key(digest));
       createSession(replacement, lifetime, generation());
     }
@@ -61,12 +57,6 @@ export function createLocalPasskeyStateFactory({ directory, now = Date.now } = {
       hasSession: digest => !!currentSession(digest),
       createSession,
       deleteSession: digest => sessions.delete(key(digest)),
-      revokeSessions(digest) {
-        if (!currentSession(digest)) return false;
-        revokeSessions();
-        sessions.delete(key(digest));
-        return true;
-      },
       saveChallenge(digest, kind, challenge) {
         const session = currentSession(digest);
         if (!session) return false;

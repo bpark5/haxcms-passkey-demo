@@ -96,7 +96,7 @@ describe("HaxcmsPasskeyDemo test", () => {
         savedPasskeys = savedPasskeys.map(item => item.credentialId === credentialId ? { ...item, name } : item);
         return Promise.resolve(Response.json({ account: { username: "casey", passkeys: savedPasskeys } }));
       }
-      if (options.method === "DELETE" && url.startsWith("/local-demo-api/session")) {
+      if (options.method === "DELETE" && url === "/local-demo-api/session") {
         signOuts.push(url);
         return Promise.resolve(Response.json({ account: null }));
       }
@@ -271,9 +271,9 @@ describe("HaxcmsPasskeyDemo test", () => {
     expect(root.querySelector(".notice").textContent.trim()).to.equal("Passkey deleted from this account.");
     expect(root.querySelector("h1").textContent.trim()).to.equal("Account security");
 
-    root.querySelector(".sign-out-everywhere").click();
+    root.querySelector(".log-out").click();
     await waitUntil(() => root.querySelector("#username"));
-    expect(signOuts).to.deep.equal(["/local-demo-api/session/everywhere"]);
+    expect(signOuts).to.deep.equal(["/local-demo-api/session"]);
     await logIn();
     await waitUntil(() => root.querySelector("h1").textContent.trim() === "Add a passkey?");
   });

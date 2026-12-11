@@ -22,13 +22,13 @@ npm start
 
 Open [http://localhost:8000](http://localhost:8000). Use the `localhost` hostname because the server uses it as the WebAuthn relying party ID. `npm start -- --port 8001` runs the same demo on a different port. The GitHub Pages build shows the interface. The local development server and Vercel provide the sign-in and enrollment API.
 
-Use **Create account** to choose a username and password. Usernames are case-insensitive and can contain 3–32 letters, numbers, hyphens, or underscores, starting with a letter or number. Any nonempty password up to 128 characters works.
+Use **Create account** to choose a username and password. Usernames are case-insensitive and can contain 3–32 letters, numbers, hyphens, or underscores, starting with a letter or number. New accounts need a password between 2 and 128 characters. Existing accounts can still use their current passwords.
 
 ## Run with Vercel Dev
 
 From the repository root, run `vercel dev --local --listen 127.0.0.1:3000` and open [http://localhost:3000](http://localhost:3000). Keep `localhost` in the browser URL for WebAuthn, even if the terminal shows `127.0.0.1`.
 
-Vercel Dev starts the web development server on its assigned port. The browser uses `/local-demo-api` on `localhost`, so sign-in and passkey enrollment use the local store in `.passkey-data` without Redis. Deployed sites use `/demo-api`, which Vercel rewrites to the hosted function. [Vercel Dev documentation](https://vercel.com/docs/cli/dev)
+Vercel Dev starts the web development server on its assigned port. The browser uses `/local-demo-api` on `localhost`, so sign-in and passkey enrollment use the local store in `.passkey-data` without Redis. Vercel Dev defaults to the public origin `http://localhost:3000`. If you use another public port, set `PASSKEY_ORIGIN` to the exact browser origin when starting it. The local relying party ID is `localhost`. Deployed sites use `/demo-api`, which Vercel rewrites to the hosted function. [Vercel Dev documentation](https://vercel.com/docs/cli/dev)
 
 Changes to backend modules restart the local server automatically. Sign in again after a restart because local sessions are held in memory.
 
@@ -36,10 +36,10 @@ Changes to backend modules restart the local server automatically. Sign in again
 
 1. Use the connected Vercel project for this repository. `vercel.json` runs `npm ci`, builds the frontend into `public`, and rewrites the existing `/demo-api/*` endpoints to the Node.js function in `api/passkeys.js`.
 2. In the Vercel Marketplace, connect an Upstash Redis database to this project for the environment you intend to deploy. The function reads `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`. It also supports the `KV_REST_API_URL` and `KV_REST_API_TOKEN` pair used by some Vercel integrations. Keep the token in the project's server environment variables. [Upstash's Vercel setup guide](https://upstash.com/docs/redis/howto/vercelintegration)
-3. Leave Vercel's system environment variables enabled. On production, the function automatically recognizes the domain reported by `VERCEL_PROJECT_PRODUCTION_URL`. If you use another alias or want to lock enrollment to a specific domain, set `PASSKEY_ORIGIN` to its exact HTTPS origin, such as `https://passkeys.example.com`. Apply the setting to the environment serving that domain. [Vercel's system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
+3. Leave Vercel's system environment variables enabled. On production, the function automatically recognizes the domain reported by `VERCEL_PROJECT_PRODUCTION_URL`. If you use another alias or want to lock enrollment to a specific domain, set `PASSKEY_ORIGIN` to its exact HTTPS origin, such as `https://passkeys.example.com`. Set `PASSKEY_RP_ID` alongside `PASSKEY_ORIGIN` to specify an RP ID explicitly. Use the origin hostname or a registrable parent domain, without a scheme or port. The default RP ID is the origin hostname. Apply these settings to the environment serving that domain. [Vercel's system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
 4. Deploy the updated code after connecting Redis or changing environment variables. Open the connected HTTPS domain, create an account, and enroll a passkey. To confirm persistence, sign out, redeploy, and sign in again on the same domain. [Vercel's environment variables](https://vercel.com/docs/environment-variables)
 
-WebAuthn binds a passkey to its relying party hostname. Use the same hostname across deployments to keep access to its enrollments. `localhost` and each deployed hostname have separate account stores. Use Vercel Deployment Protection if access should be limited to your team. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection)
+WebAuthn binds a passkey to its relying party ID. Keep the existing origin and RP ID across updates to preserve access to enrollments. `localhost` and each deployed hostname have separate account stores. Use Vercel Deployment Protection if access should be limited to your team. [Vercel Deployment Protection](https://vercel.com/docs/deployment-protection)
 
 ## Demo passkey enrollment and sign-in
 
@@ -54,7 +54,7 @@ If you need a software authenticator, open Chrome DevTools' **WebAuthn** panel a
 
 ## What the backend stores
 
-Password and passkey sign-ins issue an HTTP-only, same-site session cookie. On Vercel it also requires HTTPS. The server stores SHA-256 digests of session tokens. A successful enrollment or removal invalidates all previous sessions for the account and gives the current browser a new eight-hour session. Renaming a passkey only changes its display name. **Log out** ends the current session. **Log out everywhere** invalidates all current sessions for that account and logs out the current browser. When updating an older hosted demo, users sign in again. The previous Redis session keys expire on their original TTL. Existing self-service accounts keep their credentials. Passkeys from the retired shared account remain separate from new accounts, including a new account named `admin`.
+Password and passkey sign-ins issue an HTTP-only, same-site session cookie. On Vercel it also requires HTTPS. The server stores SHA-256 digests of session tokens. A successful enrollment or removal invalidates all previous sessions for the account and gives the current browser a new eight-hour session. Renaming a passkey only changes its display name. **Log out** ends the current session. When updating an older hosted demo, users sign in again. The previous Redis session keys expire on their original TTL. Existing self-service accounts keep their credentials. Passkeys from the retired shared account remain separate from new accounts, including a new account named `admin`.
 
 Fresh passkey checks are bound to the account, session, origin, and requested action, including the target credential for removals. The server consumes each challenge on the first verification attempt and gives the full authorization at most two minutes. Enrollment also requires a single-use registration challenge. Failed or canceled requests leave passkey enrollments and sessions unchanged.
 

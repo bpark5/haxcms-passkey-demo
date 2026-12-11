@@ -11,11 +11,6 @@ const createSessionAtGeneration = `
   redis.call('PSETEX', KEYS[1], ARGV[2], generation)
   return 1
 `;
-const revokeSessions = activeSession + `
-  redis.call('INCR', KEYS[2])
-  redis.call('DEL', KEYS[1])
-  return 1
-`;
 const saveChallengeWithSession = activeSession + `
   redis.call('PSETEX', KEYS[3], ARGV[1], ARGV[2])
   return 1
@@ -78,10 +73,10 @@ const updateCredentialCounter = `
   return 1
 `;
 
-export function createRedisRateLimiter({ url, token, rpID, fetchImpl }) {
+export function createRedisRateLimiter({ url, token, hostname, fetchImpl }) {
   const redis = createRedisClient(url, token, fetchImpl);
   return (key, limit, lifetime) => redis("EVAL", countAttempt, 1,
-    `haxcms-passkey:v1:${rpID}:rate:${key}`, lifetime, limit);
+    `haxcms-passkey:v1:${hostname}:rate:${key}`, lifetime, limit);
 }
 
 function createRedisClient(url, token, fetchImpl) {
@@ -99,9 +94,9 @@ function createRedisClient(url, token, fetchImpl) {
   };
 }
 
-/** Scope credentials, sessions, and challenges to an account on this relying party. */
-export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl = globalThis.fetch }) {
-  const prefix = `haxcms-passkey:v1:${rpID}:${accountId}`;
+/** Keep accounts and credentials scoped to the demo hostname. */
+export function createRedisPasskeyState({ url, token, hostname, accountId, fetchImpl = globalThis.fetch }) {
+  const prefix = `haxcms-passkey:v1:${hostname}:${accountId}`;
   const passwordKey = prefix + ":password";
   const userHandleKey = prefix + ":user-handle";
   const credentialsKey = prefix + ":passkeys";
@@ -161,7 +156,6 @@ export function createRedisPasskeyState({ url, token, rpID, accountId, fetchImpl
     async deleteSession(digest) {
       await redis("DEL", sessionKey(digest), challengeKey(digest, "registration"), challengeKey(digest, "verification"));
     },
-    revokeSessions: async digest => (await sessionCommand(revokeSessions, digest)) === 1,
     async saveChallenge(digest, kind, challenge, lifetime) {
       return (await sessionCommand(saveChallengeWithSession, digest, [challengeKey(digest, kind)],
         lifetime, JSON.stringify(challenge))) === 1;

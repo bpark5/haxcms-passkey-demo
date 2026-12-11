@@ -10,6 +10,8 @@ import { privateDirectory } from "./passkey-store.mjs";
 
 const challengeLifetime = 120_000;
 const sessionLifetime = 8 * 60 * 60 * 1000;
+const minimumPasswordLength = 2;
+const maximumPasswordLength = 128;
 export const apiPath = "/demo-api";
 const cookieName = "haxcms_passkey_session";
 const signInCookie = "haxcms_passkey_sign_in";
@@ -18,7 +20,6 @@ const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const derivePassword = promisify(scrypt);
 const routes = {
   "/session": ["GET", "POST", "DELETE"],
-  "/session/everywhere": ["DELETE"],
   "/signup": ["POST"],
   "/passkey-sign-in/options": ["POST"],
   "/passkey-sign-in": ["POST"],
@@ -81,8 +82,8 @@ export function createPasskeyApi({
   createState = createLocalPasskeyStateFactory({ directory, now }),
   limitAttempt = createLocalRateLimiter(now),
   clientAddress = context => context.req && context.req.socket && context.req.socket.remoteAddress,
-  requestOrigin = context => `${context.protocol}://${context.host}`,
-  allowedOrigin = origin => /^https?:\/\/localhost(?::\d+)?$/.test(origin),
+  origin: configuredOrigin,
+  rpID = "localhost",
 } = {}) {
   const fallbackPassword = {
     salt: randomBytes(16).toString("base64url"), hash: randomBytes(32).toString("base64url"),
@@ -127,14 +128,14 @@ export function createPasskeyApi({
   async function verifyPassword(state, password) {
     const record = state && await state.password();
     const { salt, hash } = record || fallbackPassword;
-    const valid = typeof password === "string" && password.length <= 128 &&
+    const valid = typeof password === "string" && [...password].length <= maximumPasswordLength &&
       timingSafeEqual(await derivePassword(password, salt, 32), Buffer.from(hash, "base64url"));
     return !!record && valid;
   }
 
-  async function authenticationOptions(origin, passkeys) {
+  async function authenticationOptions(passkeys) {
     return generateAuthenticationOptions({
-      rpID: new URL(origin).hostname,
+      rpID,
       userVerification: "required",
       timeout: challengeLifetime,
       allowCredentials: passkeys && passkeys.map(({ credentialId, transports }) => ({ id: credentialId, transports })),
@@ -153,7 +154,7 @@ export function createPasskeyApi({
         response,
         expectedChallenge: pending.challenge,
         expectedOrigin: origin,
-        expectedRPID: new URL(origin).hostname,
+        expectedRPID: rpID,
         requireUserVerification: true,
         credential: {
           id: credential.credentialId,
@@ -185,7 +186,7 @@ export function createPasskeyApi({
       const username = normalizeUsername(submittedUsername);
       if (!usernamePattern.test(username)) throw requestError(400, "Enter a valid username.");
       // Discoverable credentials let every username receive the same options without a lookup.
-      const options = await authenticationOptions(origin);
+      const options = await authenticationOptions();
       const token = createToken(username);
       await stateFor(username).saveSignInChallenge(token.id, {
         challenge: options.challenge, origin, expiresAt: now() + challengeLifetime,
@@ -261,10 +262,13 @@ export function createPasskeyApi({
     context.set("Cache-Control", "no-store");
     const route = path.slice(pathPrefix.length);
     const methods = Object.hasOwn(routes, route) ? routes[route] : undefined;
-    const origin = requestOrigin(context);
+    const socket = context.req && context.req.socket;
+    // The local fallback uses the actual listening port and a fixed hostname.
+    const secure = configuredOrigin ? configuredOrigin.startsWith("https:") : !!(socket && socket.encrypted);
+    const port = (socket && socket.localPort) || 8000;
+    const origin = configuredOrigin || new URL(`${secure ? "https" : "http"}://localhost:${port}`).origin;
 
     try {
-      if (!allowedOrigin(origin)) throw requestError(403, "Open the demo on its configured origin.");
       if (!methods) throw requestError(404, "Demo endpoint not found.");
       if (!methods.includes(context.method)) {
         context.set("Allow", methods.join(", "));
@@ -275,7 +279,7 @@ export function createPasskeyApi({
       }
 
       const cookieOptions = {
-        signed: false, httpOnly: true, sameSite: "strict", path: pathPrefix, secure: context.protocol === "https",
+        signed: false, httpOnly: true, sameSite: "strict", path: pathPrefix, secure,
       };
       const session = readToken(context, cookieName, cookieOptions);
       const address = clientAddress(context) || "unknown";
@@ -286,11 +290,9 @@ export function createPasskeyApi({
         if (!usernamePattern.test(username)) {
           throw requestError(400, "Use 3 to 32 letters, numbers, hyphens, or underscores. Start with a letter or number.");
         }
-        if (typeof password !== "string" || !password) {
-          throw requestError(400, "Enter a password.");
-        }
-        if (password.length > 128) {
-          throw requestError(400, "Use a password of at most 128 characters.");
+        const passwordLength = typeof password === "string" ? [...password].length : 0;
+        if (passwordLength < minimumPasswordLength || passwordLength > maximumPasswordLength || !password.trim()) {
+          throw requestError(400, `Use a password of ${minimumPasswordLength} to ${maximumPasswordLength} characters.`);
         }
         const state = stateFor(username);
         if (await state.password()) {
@@ -338,12 +340,6 @@ export function createPasskeyApi({
         throw requestError(401, "Your session expired. Sign in again.");
       }
       const { username, id: token } = session;
-      if (route === "/session/everywhere") {
-        if (!await state.revokeSessions(token)) throw requestError(401, "Your session ended. Sign in again.");
-        context.cookies.set(cookieName, null, cookieOptions);
-        context.body = { account: null };
-        return;
-      }
       if (context.method === "PATCH") {
         const { credentialId, name } = await readJSON(context);
         const trimmedName = typeof name === "string" ? name.trim() : "";
@@ -365,7 +361,7 @@ export function createPasskeyApi({
         if (verificationRule(action, credentialId, passkeys) === "password") {
           throw requestError(403, "Confirm your password to continue.");
         }
-        const options = await authenticationOptions(origin, passkeys);
+        const options = await authenticationOptions(passkeys);
         const pending = { challenge: options.challenge, action, credentialId, origin, expiresAt: now() + challengeLifetime };
         if (!await state.saveChallenge(token, "verification", pending, challengeLifetime)) {
           throw requestError(401, "Your session ended. Sign in again.");
@@ -389,7 +385,6 @@ export function createPasskeyApi({
         return;
       }
 
-      const rpID = new URL(origin).hostname;
       if (route === "/passkeys/options") {
         const body = await readJSON(context);
         const account = await state.account();

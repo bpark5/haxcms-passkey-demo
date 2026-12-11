@@ -7,7 +7,6 @@
   "outputDirectory": "public",
   "rewrites": [
     { "source": "/demo-api/session", "destination": "/api/passkeys?route=session" },
-    { "source": "/demo-api/session/everywhere", "destination": "/api/passkeys?route=sign-out-everywhere" },
     { "source": "/demo-api/passkeys/verification/options", "destination": "/api/passkeys?route=verify-options" },
     { "source": "/demo-api/signup", "destination": "/api/passkeys?route=signup" },
     { "source": "/demo-api/passkey-sign-in/options", "destination": "/api/passkeys?route=sign-in-options" },
