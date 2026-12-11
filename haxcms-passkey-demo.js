@@ -112,6 +112,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       verifyRemoval: "Confirm your password or use an enrolled passkey.",
       setRecoveryEmail: "Set up recovery email",
       recoveryEmail: "Recovery email",
+      recoveryEmailHint: "Use an inbox you can access. Enter the code we send to verify it.",
       recoveryEmailVerified: "Recovery email verified.",
       recoverPasskey: "Can’t use your passkey?",
       sendRecoveryCode: "Send code",
@@ -307,7 +308,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         ${this._renderAddPasskeyButton()}
         ${!this._supported ? html`<p class="welcome">${this.t.passkeysUnsupported}</p>` : ""}
         ${Object.hasOwn(account, "recoveryEmailVerified") && !account.recoveryEmailVerified ? html`
-          <button class="hax-ui-btn ghost" type="button" ?disabled=${this._busy || (!this._supported && account.passkeys.length > 0)}
+          <button class="hax-ui-btn ghost" type="button" ?disabled=${this._busy}
             @click=${this._openRecoveryEmail}>${this.t.setRecoveryEmail}</button>
         ` : ""}
         ${account.recoveryEmailVerified && account.passkeys.length && this._supported ? html`
@@ -344,8 +345,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     const setup = this._passkeyAction === "recovery-email";
     const recover = this._passkeyAction === "recover-passkey";
     const count = account.passkeys.length;
-    const password = recover || remove || !count;
-    const passkey = !recover && this._supported && (remove ? count > 1 : count > 0);
+    const password = setup || recover || remove || !count;
+    const passkey = !setup && !recover && this._supported && (remove ? count > 1 : count > 0);
     const title = setup ? this.t.setRecoveryEmail : recover ? this.t.enrollReplacement :
       remove ? this.t.deletePasskey : this.t.addPasskey;
     return html`
@@ -355,6 +356,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         <h2 id="verification-title">${title}</h2>
         <p id="verification-detail">
           ${remove ? this.t.deletePasskeyConfirm : ""}
+          ${setup ? this.t.recoveryEmailHint : ""}
           ${password && passkey ? this.t.verifyRemoval :
             password ? this.t.confirmPassword + "." : this.t.verifyEnrolledPasskey}
         </p>
@@ -615,9 +617,7 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     let changed = false;
     try {
       if (!proof) {
-        const optionsJSON = await this._request("/passkeys/verification/options", "POST", {
-          action, credentialId, email: email || undefined,
-        });
+        const optionsJSON = await this._request("/passkeys/verification/options", "POST", { action, credentialId });
         this._notice = this.t.passkeyPrompt;
         proof = { assertion: await startAuthentication({ optionsJSON }) };
       }

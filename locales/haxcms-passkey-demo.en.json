@@ -31,6 +31,7 @@
   "signOut": "Log out",
   "setRecoveryEmail": "Set up recovery email",
   "recoveryEmail": "Recovery email",
+  "recoveryEmailHint": "Use an inbox you can access. Enter the code we send to verify it.",
   "recoveryEmailVerified": "Recovery email verified.",
   "recoverPasskey": "Can’t use your passkey?",
   "sendRecoveryCode": "Send code",

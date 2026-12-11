@@ -76,9 +76,10 @@ describe("HaxcmsPasskeyDemo test", () => {
         }));
       }
       if (url === "/local-demo-api/recovery/email") {
-        const { email, assertion } = JSON.parse(options.body);
+        const { email, assertion, password } = JSON.parse(options.body);
         expect(email).to.equal("casey@example.com");
-        expect(assertion.id).to.equal("Y2FzZXk");
+        expect(password).to.equal("casey-example-password");
+        expect(assertion).to.equal(undefined);
         return Promise.resolve(Response.json({ sent: true }));
       }
       if (url === "/local-demo-api/recovery/email/verify") {
@@ -431,14 +432,16 @@ describe("HaxcmsPasskeyDemo test", () => {
     }
   });
 
-  it("verifies a recovery email and guides a user through enrolling a replacement passkey", async () => {
+  it("uses a password to set up email and enroll a replacement when an existing passkey is unavailable", async () => {
     const root = element.shadowRoot;
     recoveryEmailVerified = false;
     savedPasskeys = [{ credentialId: "Y2FzZXk", createdAt: "2026-12-01T00:00:00.000Z" }];
     const credentials = globalThis.navigator.credentials;
     const originalGet = credentials.get;
     const originalCreate = credentials.create;
-    credentials.get = async () => mockAssertion();
+    credentials.get = async () => {
+      throw new DOMException("Existing passkey unavailable in this browser", "NotAllowedError");
+    };
     credentials.create = async () => {
       const buffer = new Uint8Array([1]).buffer;
       return {
@@ -462,9 +465,11 @@ describe("HaxcmsPasskeyDemo test", () => {
       action("Set up recovery email").click();
       await waitUntil(() => verification.open);
       fill("recovery-email", "casey@example.com");
-      verification.querySelector(".verify-passkey").click();
+      expect(verification.querySelector(".verify-passkey")).to.equal(null);
+      fill("confirmation-password", "casey-example-password");
+      verification.querySelector('button[type="submit"]').click();
       await waitUntil(() => codeDialog.open);
-      expect(verificationAttempts).to.deep.equal([{ action: "recovery-email", email: "casey@example.com" }]);
+      expect(verificationAttempts).to.be.empty;
       fill("recovery-code", "123456");
       codeDialog.querySelector('button[type="submit"]').click();
 

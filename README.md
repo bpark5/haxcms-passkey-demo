@@ -54,11 +54,11 @@ If you need a software authenticator, open Chrome DevTools' **WebAuthn** panel a
 
 ## Recover a lost passkey
 
-1. In **Account security**, choose **Set up recovery email**. Confirm with an enrolled passkey, or with your password if you have no passkeys yet. Enter the code to verify the email address.
+1. In **Account security**, choose **Set up recovery email**, confirm your password, and enter the code sent to your inbox. You can do this even if your existing passkey is unavailable in that browser.
 2. If you lose access to a passkey, sign in with your password. In **Account security**, choose **Can’t use your passkey?**, confirm your password, and request a code.
 3. Enter the code and choose **Add a replacement passkey**. Complete the browser prompt. Enrollment revokes old sessions. The existing passkey entries stay available in **Account security**, where you can remove the lost one.
 
-Set up recovery before you lose access to all enrolled passkeys. The demo saves one verified address per account. It does not provide a password reset or a way to replace that address.
+The demo saves one verified address per account. Until that address is set, someone who knows the account password can register an inbox they control. It does not provide a password reset or a way to replace that address.
 
 Each code expires after ten minutes and is tied to the requesting session and purpose. An incorrect attempt consumes the code. Request a new code to try again. The demo allows up to three code requests per account and ten per client address per ten minutes.
 

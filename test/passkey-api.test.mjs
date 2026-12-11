@@ -824,25 +824,30 @@ for (const backend of ["local", "hosted"]) {
     assert.equal(signup.body.account.recoveryEmailVerified, false);
     assert.equal((await post("/recovery/passkey", initial, { password })).status, 403);
 
+    for (const invalidEmail of ["made-up", "casey@example..com", "casey@-example.com", "casey..work@example.com"]) {
+      assert.equal((await post("/recovery/email", initial, { email: invalidEmail, password })).status, 400);
+    }
+    assert.equal(messages.length, 0);
+
+    const unverified = "made-up@example.invalid";
+    assert.equal((await post("/recovery/email", initial, { email: unverified, password })).status, 200);
+    const wrongCode = messages[0].code === "000000" ? "000001" : "000000";
+    assert.equal((await post("/recovery/email/verify", initial, { code: wrongCode })).status, 403);
+    assert.equal((await request("/session", { cookie: initial })).body.account.recoveryEmailVerified, false);
+    assert.equal((await post("/recovery/passkey", initial, { password })).status, 403);
+    advance(600_001);
+    messages.length = 0;
+
     const options = await post("/passkeys/options", initial, { password });
     const keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const original = registrationResponse(options.body, originUrl, keys);
     const enrolled = await post("/passkeys", initial, original);
     assert.equal(enrolled.status, 201);
     const active = enrolled.cookie;
-    assert.equal((await post("/recovery/email", active, { email, password })).status, 403);
+    assert.equal((await post("/recovery/email", active, { email })).status, 403);
+    assert.equal((await post("/recovery/email", active, { email, password: "wrong" })).status, 403);
     assert.equal(messages.length, 0);
-
-    const proveEmail = async () => {
-      const stepUp = await post("/passkeys/verification/options", active, { action: "recovery-email", email });
-      assert.equal(stepUp.status, 200);
-      return assertion(stepUp.body, original.id, options.body.user.id, keys.privateKey, originUrl);
-    };
-    assert.equal((await post("/recovery/email", active, {
-      email: "other@example.net", assertion: await proveEmail(),
-    })).status, 403);
-    assert.equal(messages.length, 0);
-    const emailSetup = await post("/recovery/email", active, { email, assertion: await proveEmail() });
+    const emailSetup = await post("/recovery/email", active, { email, password });
     assert.equal(emailSetup.status, 200);
     assert.deepEqual(emailSetup.body, { sent: true });
     assert.equal(messages[0].email, email);

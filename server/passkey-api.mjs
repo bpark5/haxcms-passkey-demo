@@ -61,7 +61,13 @@ function requestError(status, message) {
 
 function readRecoveryAddress(value) {
   const email = typeof value === "string" ? value.trim() : "";
-  if (email.length > 254 || !/^[^\s@,;<>"\\]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)) {
+  const parts = email.split("@");
+  const [mailbox, domain] = parts;
+  const mailboxPart = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+$/i;
+  const domainLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+  if (email.length > 254 || parts.length !== 2 || mailbox.length > 64 ||
+    !mailbox.split(".").every(part => mailboxPart.test(part)) ||
+    !domain.includes(".") || !domain.split(".").every(label => domainLabel.test(label))) {
     throw requestError(400, "Enter a valid email address.");
   }
   return email;
@@ -149,6 +155,13 @@ export function createPasskeyApi({
     return !!record && valid;
   }
 
+  async function confirmPassword(context, state, username, password) {
+    await rateLimit(context, "confirmation", username, 12);
+    if (!await verifyPassword(state, password)) {
+      throw requestError(403, "Your password was incorrect.");
+    }
+  }
+
   async function authenticationOptions(passkeys) {
     return generateAuthenticationOptions({
       rpID,
@@ -227,7 +240,7 @@ export function createPasskeyApi({
   }
 
   function verificationRule(action, credentialId, passkeys) {
-    if ((action === "add" || action === "recovery-email") && credentialId === undefined) return passkeys.length ? "passkey" : "password";
+    if (action === "add" && credentialId === undefined) return passkeys.length ? "passkey" : "password";
     if (action !== "remove" || typeof credentialId !== "string" || !credentialId) {
       throw requestError(400, "Send a valid passkey action and credential ID.");
     }
@@ -243,15 +256,12 @@ export function createPasskeyApi({
     if (!await state.hasSession(session.id)) throw requestError(401, "Your session ended. Sign in again.");
     const rule = verificationRule(action, credentialId, account.passkeys);
     if (Object.hasOwn(body, "password") && rule !== "passkey") {
-      await rateLimit(context, "confirmation", session.username, 12);
-      if (!await verifyPassword(state, body.password)) {
-        throw requestError(403, "Your password was incorrect.");
-      }
+      await confirmPassword(context, state, session.username, body.password);
       return { expiresAt: now() + challengeLifetime };
     }
     if (rule === "password") throw requestError(403, "Confirm your password to continue.");
     const matches = freshAtOrigin(pending, origin) && pending.action === action &&
-      pending.credentialId === credentialId && pending.email === body.email && body.assertion;
+      pending.credentialId === credentialId && body.assertion;
     const proof = matches && await verifyAssertion(account, origin, pending, body.assertion, false);
     if (!proof) throw requestError(403, "Verify with an enrolled passkey to continue.");
     return { expiresAt: pending.expiresAt, proof };
@@ -404,14 +414,10 @@ export function createPasskeyApi({
       if (route.startsWith("/recovery/")) {
         if (!sendRecoveryCode) throw requestError(503, "Recovery email is unavailable.");
         if (route === "/recovery/email") {
-          const body = await readJSON(context);
-          const email = readRecoveryAddress(body.email);
+          const { email: addressToVerify, password } = await readJSON(context);
+          const email = readRecoveryAddress(addressToVerify);
           if (await state.recoveryEmail()) throw requestError(409, "A recovery email is already verified.");
-          const account = await state.account();
-          const { proof } = await verifyChange(context, state, session, account, origin, "recovery-email", { ...body, email });
-          if (proof && !await state.updateCounter(proof, proof.nextCounter)) {
-            throw requestError(409, "The verifying passkey changed. Try again.");
-          }
+          await confirmPassword(context, state, username, password);
           await issueRecoveryCode(context, state, session, origin, address, "recovery-email", email);
           return;
         }
@@ -426,8 +432,7 @@ export function createPasskeyApi({
         }
         if (route === "/recovery/passkey") {
           const { password } = await readJSON(context);
-          await rateLimit(context, "confirmation", username, 12);
-          if (!await verifyPassword(state, password)) throw requestError(403, "Your password was incorrect.");
+          await confirmPassword(context, state, username, password);
           const email = await state.recoveryEmail();
           if (!email) throw requestError(403, "Set up a verified recovery email first.");
           await issueRecoveryCode(context, state, session, origin, address, "recover-passkey", email);
@@ -436,15 +441,13 @@ export function createPasskeyApi({
       }
 
       if (route === "/passkeys/verification/options") {
-        const { action, credentialId, email: submittedEmail } = await readJSON(context);
-        const email = action === "recovery-email" ? readRecoveryAddress(submittedEmail) : undefined;
-        if (email && !sendRecoveryCode) throw requestError(503, "Recovery email is unavailable.");
+        const { action, credentialId } = await readJSON(context);
         const { passkeys } = await state.account();
         if (verificationRule(action, credentialId, passkeys) === "password") {
           throw requestError(403, "Confirm your password to continue.");
         }
         const options = await authenticationOptions(passkeys);
-        const pending = { challenge: options.challenge, action, credentialId, email, origin,
+        const pending = { challenge: options.challenge, action, credentialId, origin,
           expiresAt: now() + challengeLifetime };
         if (!await state.saveChallenge(token, "verification", pending, challengeLifetime)) {
           throw requestError(401, "Your session ended. Sign in again.");
