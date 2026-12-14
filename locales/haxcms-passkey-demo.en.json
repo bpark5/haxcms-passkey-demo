@@ -35,6 +35,8 @@
   "recoveryEmailVerified": "Recovery email verified.",
   "recoverPasskey": "Can’t use your passkey?",
   "sendRecoveryCode": "Send code",
+  "resendRecoveryCode": "Request a new code",
+  "recoveryCodeResent": "New code sent. Use the latest email.",
   "recoveryCode": "Email code",
   "enterRecoveryCode": "Enter the six-digit code we sent to your email.",
   "verifyRecoveryCode": "Verify email",
