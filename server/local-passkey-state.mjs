@@ -68,6 +68,17 @@ export function createLocalPasskeyStateFactory({ directory, now = Date.now } = {
         session[kind] = challenge;
         return true;
       },
+      readChallenge(digest, kind) {
+        const session = currentSession(digest);
+        return session && session[kind];
+      },
+      replaceChallenge(digest, kind, previous, challenge) {
+        const session = currentSession(digest);
+        if (!session || session[kind] !== previous) return false;
+        if (challenge) session[kind] = challenge;
+        else delete session[kind];
+        return true;
+      },
       consumeChallenge(digest, kind) {
         const session = currentSession(digest);
         if (!session) return undefined;

@@ -75,6 +75,10 @@ describe("HaxcmsPasskeyDemo test", () => {
           challenge: "dGVzdA", rpId: "localhost", allowCredentials: [{ id: savedPasskeys[0].credentialId }],
         }));
       }
+      if (url === "/local-demo-api/recovery/resend") {
+        expect(JSON.parse(options.body)).to.deep.equal({ action: "recover-passkey" });
+        return Promise.resolve(Response.json({ sent: true }));
+      }
       if (url === "/local-demo-api/recovery/email") {
         const { email, assertion, password } = JSON.parse(options.body);
         expect(email).to.equal("casey@example.com");
@@ -92,7 +96,12 @@ describe("HaxcmsPasskeyDemo test", () => {
         return Promise.resolve(Response.json({ sent: true }));
       }
       if (url === "/local-demo-api/passkeys/options" || url === "/local-demo-api/recovery/passkey/options") {
-        if (url.includes("/recovery/")) expect(JSON.parse(options.body).code).to.equal("654321");
+        if (url.includes("/recovery/")) {
+          const { code } = JSON.parse(options.body);
+          if (code !== "654321") {
+            return Promise.resolve(Response.json({ message: "The code was incorrect. Request a new code." }, { status: 403 }));
+          }
+        }
         enrollmentProofs.push(JSON.parse(options.body));
         return Promise.resolve(Response.json({
           challenge: "dGVzdA", rp: { id: "localhost", name: "Test" },
@@ -479,9 +488,21 @@ describe("HaxcmsPasskeyDemo test", () => {
       fill("confirmation-password", "casey-example-password");
       verification.querySelector('button[type="submit"]').click();
       await waitUntil(() => codeDialog.open);
-      fill("recovery-code", "654321");
       const recover = codeDialog.querySelector('button[type="submit"]');
       expect(recover.textContent.trim()).to.equal("Add a replacement passkey");
+      fill("recovery-code", "111111");
+      recover.click();
+      await waitUntil(() => codeDialog.querySelector('[role="alert"]'));
+      expect(codeDialog.open).to.equal(true);
+      const resend = codeDialog.querySelector(".recovery-resend");
+      expect(resend.textContent.trim()).to.equal("Request a new code");
+      const resendBounds = resend.getBoundingClientRect();
+      const recoverBounds = recover.getBoundingClientRect();
+      expect(resendBounds.top).to.be.greaterThan(recoverBounds.bottom);
+      expect(resendBounds.right).to.be.closeTo(recoverBounds.right, 1);
+      resend.click();
+      await waitUntil(() => codeDialog.querySelector('[role="status"]').textContent.includes("New code sent"));
+      fill("recovery-code", "654321");
       recover.click();
       await waitUntil(() => root.querySelectorAll(".passkey-row").length === 2);
       expect(enrollmentProofs).to.deep.equal([{ code: "654321" }]);

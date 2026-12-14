@@ -60,7 +60,7 @@ If you need a software authenticator, open Chrome DevTools' **WebAuthn** panel a
 
 The demo saves one verified address per account. Until that address is set, someone who knows the account password can register an inbox they control. It does not provide a password reset or a way to replace that address.
 
-Each code expires after ten minutes and is tied to the requesting session and purpose. An incorrect attempt consumes the code. Request a new code to try again. The demo allows up to three code requests per account and ten per client address per ten minutes.
+Each code expires after ten minutes and is tied to the requesting session and purpose. An incorrect attempt consumes the code. Choose **Request a new code** in the code dialog to try again. You can request a replacement code for up to twenty minutes after confirming your password. Each resend replaces the previous code. The demo allows up to three code requests per account and ten per client address per ten minutes.
 
 With `npm start` or Vercel Dev, the terminal prints the email code by default so you can try the flow without an email provider. To send real email locally or on Vercel, set these server environment variables. Hosted recovery is unavailable until all three are set.
 

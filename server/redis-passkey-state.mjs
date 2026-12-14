@@ -19,6 +19,17 @@ const saveChallengeWithSession = activeSession + `
   redis.call('PSETEX', KEYS[3], ARGV[1], ARGV[2])
   return 1
 `;
+const readChallengeWithSession = activeSession + `
+  return redis.call('GET', KEYS[3])
+`;
+const replaceChallengeWithSession = activeSession + `
+  if redis.call('GET', KEYS[3]) ~= ARGV[1] then return 0 end
+  if ARGV[2] == '' then
+    return redis.call('DEL', KEYS[3])
+  end
+  redis.call('PSETEX', KEYS[3], ARGV[3], ARGV[2])
+  return 1
+`;
 const consumeChallengeWithSession = activeSession + `
   return redis.call('GETDEL', KEYS[3])
 `;
@@ -171,6 +182,14 @@ export function createRedisPasskeyState({ url, token, hostname, accountId, fetch
     async saveChallenge(digest, kind, challenge, lifetime) {
       return (await sessionCommand(saveChallengeWithSession, digest, [challengeKey(digest, kind)],
         lifetime, JSON.stringify(challenge))) === 1;
+    },
+    async readChallenge(digest, kind) {
+      const value = await sessionCommand(readChallengeWithSession, digest, [challengeKey(digest, kind)]);
+      return typeof value === "string" ? JSON.parse(value) : undefined;
+    },
+    async replaceChallenge(digest, kind, previous, challenge, lifetime) {
+      return (await sessionCommand(replaceChallengeWithSession, digest, [challengeKey(digest, kind)],
+        JSON.stringify(previous), challenge ? JSON.stringify(challenge) : "", lifetime)) === 1;
     },
     async consumeChallenge(digest, kind) {
       const value = await sessionCommand(consumeChallengeWithSession, digest, [challengeKey(digest, kind)]);

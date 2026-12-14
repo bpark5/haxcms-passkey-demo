@@ -7,6 +7,7 @@ import { parseOrigin, relyingPartyID } from "./webauthn-config.mjs";
 const routes = {
   session: "/session", signup: "/signup", options: "/passkeys/options", register: "/passkeys",
   "verify-options": "/passkeys/verification/options",
+  "recovery-resend": "/recovery/resend",
   "recovery-email": "/recovery/email", "recovery-email-verify": "/recovery/email/verify",
   "recovery-passkey": "/recovery/passkey", "recovery-passkey-options": "/recovery/passkey/options",
   "sign-in-options": "/passkey-sign-in/options", "sign-in": "/passkey-sign-in",
@@ -22,7 +23,7 @@ function configuredOrigins(env) {
     .map(origin => [origin.origin, relyingPartyID(origin, env.PASSKEY_RP_ID)]));
 }
 
-export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
+export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch, { now = Date.now } = {}) {
   const origins = configuredOrigins(env);
   const validWebAuthnConfig = origins.size && [...origins.values()].every(Boolean) &&
     (env.PASSKEY_RP_ID === undefined || env.PASSKEY_ORIGIN !== undefined);
@@ -53,6 +54,7 @@ export function createVercelPasskeyHandler(env, fetchImpl = globalThis.fetch) {
     if (!handlers.has(url.origin)) {
       handlers.set(url.origin, createPasskeyApi({
         ...recoveryMailer,
+        now,
         origin: url.origin,
         rpID: origins.get(url.origin),
         clientAddress: context => {

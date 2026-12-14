@@ -54,6 +54,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       _notice: { state: true },
       _error: { state: true },
       _renameError: { state: true },
+      _recoveryError: { state: true },
+      _recoveryNotice: { state: true },
     };
   }
 
@@ -116,6 +118,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
       recoveryEmailVerified: "Recovery email verified.",
       recoverPasskey: "Can’t use your passkey?",
       sendRecoveryCode: "Send code",
+      resendRecoveryCode: "Request a new code",
+      recoveryCodeResent: "New code sent. Use the latest email.",
       recoveryCode: "Email code",
       enterRecoveryCode: "Enter the six-digit code we sent to your email.",
       verifyRecoveryCode: "Verify email",
@@ -396,10 +400,15 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
             <simple-fields-field id="recovery-code" autocomplete="one-time-code" .maxlength=${6}
               label=${this.t.recoveryCode} placeholder=${this.t.recoveryCode}></simple-fields-field>
           </div>
+          ${this._recoveryError ? html`<p class="error-message" role="alert">${this._recoveryError}</p>` : ""}
+          <p class="welcome notice" role="status">${this._recoveryNotice || ""}</p>
           <div class="passkey-dialog-actions">
-            <button class="hax-ui-btn" type="button" @click=${this._cancelVerification}>${this.t.cancel}</button>
-            <button class="hax-ui-btn primary" type="submit">${title}</button>
+            <button class="hax-ui-btn" type="button" ?disabled=${this._busy}
+              @click=${this._cancelVerification}>${this.t.cancel}</button>
+            <button class="hax-ui-btn primary" type="submit" ?disabled=${this._busy}>${title}</button>
           </div>
+          <button class="hax-ui-btn ghost recovery-resend" type="button" ?disabled=${this._busy}
+            @click=${this._resendRecoveryCode}>${this.t.resendRecoveryCode}</button>
         </form>
       </dialog>
     `;
@@ -628,6 +637,8 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
         const field = dialog.querySelector("#recovery-code");
         field.value = "";
         this._notice = "";
+        this._recoveryError = "";
+        this._recoveryNotice = "";
         dialog.showModal();
         field.focus();
         return;
@@ -653,8 +664,12 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     target.focus();
   }
 
-  async _registerPasskey(path, proof) {
+  async _registerPasskey(path, proof, dialog) {
     const optionsJSON = await this._request(path, "POST", proof);
+    if (dialog) {
+      if (!dialog.open) return;
+      dialog.close();
+    }
     this._notice = this.t.passkeyPrompt;
     const response = await startRegistration({ optionsJSON });
     const { account } = await this._request("/passkeys", "POST", response);
@@ -663,37 +678,66 @@ export class HaxcmsPasskeyDemo extends DDDSuper(I18NMixin(LitElement)) {
     this._notice = this.t.passkeyAdded;
   }
 
+  async _resendRecoveryCode() {
+    if (this._busy || !this._account) return;
+    this._busy = true;
+    this._recoveryError = "";
+    this._recoveryNotice = "";
+    try {
+      await this._request("/recovery/resend", "POST", { action: this._passkeyAction });
+      const field = this.renderRoot.querySelector("#recovery-code");
+      field.value = "";
+      this._recoveryNotice = this.t.recoveryCodeResent;
+    } catch (error) {
+      if (error.status === 401) this._handleExpiredSession();
+      else this._recoveryError = error.message;
+    } finally {
+      this._busy = false;
+    }
+    await this.updateComplete;
+    if (!this._account) this.renderRoot.querySelector("#username").focus();
+    else if (this.renderRoot.querySelector(".recovery-code-dialog").open) {
+      this.renderRoot.querySelector("#recovery-code").focus();
+    }
+  }
+
   async _completeRecovery(event) {
     event.preventDefault();
     if (this._busy || !this._account) return;
     const field = this.renderRoot.querySelector("#recovery-code");
     const code = (field.value || "").trim();
     if (!/^\d{6}$/.test(code)) {
+      this._recoveryError = this.t.enterRecoveryCode;
       field.focus();
       return;
     }
     const setup = this._passkeyAction === "recovery-email";
+    const dialog = this.renderRoot.querySelector(".recovery-code-dialog");
     field.value = "";
-    this.renderRoot.querySelector(".recovery-code-dialog").close();
     this._busy = true;
     this._error = "";
+    this._recoveryError = "";
+    this._recoveryNotice = "";
     try {
       if (setup) {
         const { account } = await this._request("/recovery/email/verify", "POST", { code });
+        dialog.close();
         this._account = account;
         this._notice = this.t.recoveryEmailVerified;
       } else {
-        await this._registerPasskey("/recovery/passkey/options", { code });
+        await this._registerPasskey("/recovery/passkey/options", { code }, dialog);
       }
     } catch (error) {
       this._notice = "";
       if (error.status === 401) this._handleExpiredSession();
+      else if (dialog.open) this._recoveryError = this._passkeyError(error);
       else this._error = this._passkeyError(error);
     } finally {
       this._busy = false;
     }
     await this.updateComplete;
-    const target = this._account ? (this._error ? this._passkeyActionButton : this.renderRoot.querySelector("h1"))
+    const target = this._account
+      ? (dialog.open ? field : this._error ? this._passkeyActionButton : this.renderRoot.querySelector("h1"))
       : this.renderRoot.querySelector("#username");
     target.focus();
   }

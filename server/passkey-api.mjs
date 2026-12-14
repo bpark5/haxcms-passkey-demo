@@ -10,6 +10,7 @@ import { privateDirectory } from "./passkey-store.mjs";
 
 const challengeLifetime = 120_000;
 const recoveryLifetime = 10 * 60_000;
+const recoveryResendLifetime = 2 * recoveryLifetime;
 const sessionLifetime = 8 * 60 * 60 * 1000;
 const minimumPasswordLength = 2;
 const maximumPasswordLength = 128;
@@ -25,6 +26,7 @@ const routes = {
   "/passkey-sign-in/options": ["POST"],
   "/passkey-sign-in": ["POST"],
   "/passkeys/verification/options": ["POST"],
+  "/recovery/resend": ["POST"],
   "/recovery/email": ["POST"],
   "/recovery/email/verify": ["POST"],
   "/recovery/passkey": ["POST"],
@@ -271,14 +273,30 @@ export function createPasskeyApi({
     return createHmac("sha256", recoverySecret).update(JSON.stringify([digest, action, code])).digest();
   }
 
-  async function issueRecoveryCode(context, state, session, origin, address, kind, email) {
+  async function issueRecoveryCode(context, state, session, origin, address, kind, email, previous) {
     await rateLimit(context, "recovery-mail-ip", address, 10, recoveryLifetime);
     await rateLimit(context, "recovery-mail-account", session.username, 3, recoveryLifetime);
-    const code = String(randomInt(1_000_000)).padStart(6, "0");
-    const pending = { email, origin, expiresAt: now() + recoveryLifetime,
-      digest: codeDigest(session.id, kind, code).toString("hex") };
-    if (!await state.saveChallenge(session.id, kind, pending, recoveryLifetime)) {
-      throw requestError(401, "Your session ended. Sign in again.");
+    const timestamp = now();
+    const resendUntil = previous ? previous.resendUntil || previous.expiresAt : timestamp + recoveryResendLifetime;
+    if (resendUntil <= timestamp) throw requestError(403, "Start recovery again to request a new code.");
+    const expiresAt = timestamp + recoveryLifetime;
+    const lifetime = Math.max(expiresAt, resendUntil) - timestamp;
+
+    let code;
+    let digest;
+    do {
+      code = String(randomInt(1_000_000)).padStart(6, "0");
+      digest = codeDigest(session.id, kind, code).toString("hex");
+    } while (previous && digest === previous.digest);
+
+    const pending = { email, origin, expiresAt, resendUntil, digest, used: false,
+      revision: randomBytes(12).toString("hex") };
+    const saved = previous
+      ? await state.replaceChallenge(session.id, kind, previous, pending, lifetime)
+      : await state.saveChallenge(session.id, kind, pending, lifetime);
+    if (!saved) {
+      if (!await state.hasSession(session.id)) throw requestError(401, "Your session ended. Sign in again.");
+      throw requestError(409, "The recovery request changed. Try again.");
     }
     try {
       await sendRecoveryCode(email, code, kind);
@@ -289,12 +307,18 @@ export function createPasskeyApi({
   }
 
   async function redeemRecoveryCode(state, session, origin, kind, code) {
-    const pending = await state.consumeChallenge(session.id, kind);
-    if (!freshAtOrigin(pending, origin) || typeof code !== "string" || !/^\d{6}$/.test(code) ||
-      !timingSafeEqual(codeDigest(session.id, kind, code), Buffer.from(pending.digest, "hex"))) {
-      throw requestError(403, "The code was incorrect, expired, or already used. Request a new code.");
+    const pending = await state.readChallenge(session.id, kind);
+    if (freshAtOrigin(pending, origin) && !pending.used) {
+      const verified = typeof code === "string" && /^\d{6}$/.test(code) &&
+        timingSafeEqual(codeDigest(session.id, kind, code), Buffer.from(pending.digest, "hex"));
+      const next = verified ? undefined : { ...pending, used: true };
+      const lifetime = Math.max(pending.expiresAt, pending.resendUntil || 0) - now();
+      if (lifetime > 0) {
+        const changed = await state.replaceChallenge(session.id, kind, pending, next, lifetime);
+        if (verified && changed) return pending;
+      }
     }
-    return pending;
+    throw requestError(403, "The code was incorrect, expired, or already used. Request a new code.");
   }
 
   return async (context, next) => {
@@ -413,6 +437,19 @@ export function createPasskeyApi({
       }
       if (route.startsWith("/recovery/")) {
         if (!sendRecoveryCode) throw requestError(503, "Recovery email is unavailable.");
+        if (route === "/recovery/resend") {
+          const { action } = await readJSON(context);
+          if (action !== "recovery-email" && action !== "recover-passkey") {
+            throw requestError(400, "Choose a valid recovery action.");
+          }
+          const pending = await state.readChallenge(token, action);
+          if (!pending || pending.origin !== origin || (pending.resendUntil || pending.expiresAt) <= now() ||
+            (action === "recovery-email" && await state.recoveryEmail())) {
+            throw requestError(403, "Start recovery again to request a new code.");
+          }
+          await issueRecoveryCode(context, state, session, origin, address, action, pending.email, pending);
+          return;
+        }
         if (route === "/recovery/email") {
           const { email: addressToVerify, password } = await readJSON(context);
           const email = readRecoveryAddress(addressToVerify);
